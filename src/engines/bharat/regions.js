@@ -1,11 +1,13 @@
 // REGIONS: what the ground is made of and what grows on it, anywhere in Bharat.
-//  Soil follows the EdgeSoil profiles (dry cracked loam / alluvial loam / garden soil), picked by a coarse climate model of the sub-continent:
-//    arid   Thar (Rajasthan), Kutch, the cold desert of Ladakh-Spiti, the rain-shadow of the Deccan -> dry cracked loam, bare or thorny scrub, dust
-//    alluvial  Indo-Gangetic plain, river deltas -> moist alluvial loam, the farmland (fields: ploughed, green crop, ripe crop, fallow)
-//    humid  Assam / North-East, Bengal, Konkan, Western Ghats, Kerala, the Terai -> wetter soil, lush ground cover, keechar after rain
-//    hills / mountains -> forest, meadow, bare rock, scree, snow by height and slope
+//  The soil colours are EdgeSoil's own (Gemini's soil profiles): dry loam, garden soil, tilled soil, wet mud. They are never painted over: grass is a cover of blades that grows OUT of the soil,
+//  so the ground colour of a grassy place is the soil mixed with the grass by how thick the grass is, and the soil shows between the blades; bare ground is plain soil in its own colour.
+//    arid   Thar, Kutch, Ladakh-Spiti, the Deccan rain-shadow -> dry cracked loam, bare or thorny scrub
+//    alluvial  Indo-Gangetic plain -> garden / tilled loam, the farmland (small fields: ploughed, young crop, ripe crop / stubble, fallow, with grass bunds between them)
+//    humid  Assam, Bengal, Konkan, Kerala, the Terai -> wetter, darker soil, thick ground cover
+//    hills / mountains -> leaf-litter forest floor, meadow, bare rock, scree, snow by height and slope
+//  Bihar (the first state layer) has its own provinces: the pale silty khadar by the rivers, the black clay of the tal (Barh-Mokama, Kanwar), the red laterite of the south hills and the Kaimur plateau,
+//  the dark wet Terai under Nepal. Rivers add their own sand (rivers.js).
 //  Moisture is a static regional value for now (no rain / water here: the water engine comes later and will move `wet` through setSeason()).
-//  This is an approximation of the real soil map; it is refined state by state when each state's layer is designed.
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const hash2 = (i, j) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -15,14 +17,23 @@ export function vnoise(x, y) {
 }
 // a soft elliptical blob: 1 at the centre, 0 outside
 const blob = (lat, lon, c) => { const a = (lat - c[0]) / c[2], b = (lon - c[1]) / c[3]; return Math.exp(-(a * a + b * b)); };
-// [lat, lon, sigma lat, sigma lon]
+// [lat, lon, sigma lat, sigma lon, strength]
 const ARID = [[27.2, 71.0, 3.0, 3.4, 1.0], [23.7, 69.9, 1.5, 2.3, 0.95], [25.3, 71.0, 2.2, 1.8, 0.5], [33.6, 77.8, 2.0, 2.8, 0.85], [32.2, 78.2, 1.3, 1.6, 0.7], [15.0, 77.2, 1.8, 2.2, 0.62], [18.6, 75.8, 1.3, 1.9, 0.38], [11.2, 78.3, 1.1, 1.2, 0.3], [30.0, 75.3, 1.2, 1.5, 0.32], [26.0, 74.8, 2.0, 2.0, 0.3]];
 const HUMID = [[26.2, 92.4, 2.2, 3.6, 0.95], [22.8, 88.8, 1.6, 2.0, 0.75], [15.2, 74.1, 5.0, 0.7, 0.9], [10.4, 76.4, 2.4, 0.8, 0.95], [20.6, 85.6, 1.8, 1.8, 0.45], [27.0, 85.0, 0.6, 3.2, 0.42], [27.2, 88.5, 0.9, 0.9, 0.7], [12.0, 92.7, 3.0, 1.0, 0.9], [19.0, 82.0, 2.0, 1.6, 0.3]];
+// Bihar: black clay depressions (tal / chaur): [lat, lon, sigma lat, sigma lon, strength]
+const TAL = [[25.45, 85.95, 0.16, 0.5, 1.0], [25.6, 86.1, 0.12, 0.3, 0.9], [25.38, 85.3, 0.12, 0.3, 0.7], [26.0, 86.6, 0.3, 0.5, 0.45], [26.55, 85.55, 0.2, 0.3, 0.35]];
 
 export const COVER = { BARE: 0, GRASS: 0.25, PLOUGHED: 0.5, CROP: 0.75, RIPE: 1 };
 
+// EdgeSoil's soil colours (linear): dry loam sRGB (158,123,86), garden soil (124,92,62), tilled soil (102,71,47), wet mud
+export const SOIL = { dry: [0.342, 0.198, 0.093], garden: [0.202, 0.107, 0.048], tilled: [0.133, 0.063, 0.028], mud: [0.062, 0.042, 0.024] };
+const LATERITE = [0.30, 0.115, 0.055], TALC = [0.07, 0.06, 0.05], PALE = [0.30, 0.25, 0.18];
+// grass in its life stages (EdgeSoil's lifecycle: young -> mature -> ageing -> dry), linear
+const G_YOUNG = [0.085, 0.21, 0.045], G_MATURE = [0.1, 0.19, 0.05], G_AGEING = [0.21, 0.2, 0.07], G_DRY = [0.34, 0.28, 0.12], LITTER = [0.07, 0.075, 0.035];
+const CROPG = [0.1, 0.19, 0.055], STRAW = [0.3, 0.23, 0.095], STUBBLE = [0.24, 0.18, 0.085];
+
 export class Regions {
-  constructor() { this.season = 0; }
+  constructor() { this.season = 0; this._f = [0, 0, 0, 0]; }
   setSeason(wet) { this.season = wet; }                       // -1 .. +1, added to the moisture of every place (the water engine will drive this)
   // the part of the climate that changes over hundreds of km (monsoon belts, deserts): aridity before the height terms. Cheap to cache per chunk.
   base(lat, lon) {
@@ -31,35 +42,75 @@ export class Regions {
     for (const c of HUMID) a -= c[4] * blob(lat, lon, c) * 0.5;
     return a;
   }
+  // a field of about 60 x 40 m: its row / column in a slightly rotated, warped grid, how far it is from its edge (0 .. 0.5) and its two random numbers
+  _field(gx, gy) {
+    const w1 = 0.5 * vnoise(gx * 0.17, gy * 0.17) + 0.14 * vnoise(gx * 0.9 + 5, gy * 0.9 - 2), w2 = 0.5 * vnoise(gx * 0.17 + 9, gy * 0.17 + 3) + 0.14 * vnoise(gx * 0.9 - 7, gy * 0.9 + 4);   // crooked edges
+    const u0 = (gx * 0.9 + gy * 0.43) * 0.52 + w1, v0 = (gy * 0.9 - gx * 0.43) * 0.8 + w2;
+    const iu = Math.floor(u0), iv = Math.floor(v0), fu = u0 - iu, fv = v0 - iv, f = this._f;
+    f[0] = hash2(iu, iv); f[1] = hash2(iu + 77, iv - 31); f[2] = hash2(Math.floor(iu / 4) + 500, Math.floor(iv / 4) - 200);
+    f[3] = Math.min(fu, 1 - fu, fv, 1 - fv);
+    return f;
+  }
   // ground at a point (a0 = base(lat, lon)). gx, gy: absolute global pixel coordinates (so fields are the same in every frame); e: metres above sea level; ny: slope (1 = flat).
+  // res: metres between the samples (0.5 for the soil window, 4 .. 128 for the terrain chunks): detail smaller than that is averaged away, so a far chunk is not speckled.
   // out: [r, g, b (colour, before the lawn shader's own tint), moisture 0..1, cover code 0..1, hard 0/1]
-  at(a0, lat, e, ny, gx, gy, out) {
+  at(a0, lat, e, ny, gx, gy, out, res = 0.5) {
+    const lon = gx / 1048576 * 360 - 180;                                  // pixel -> degrees (zoom 12, 256 px tiles)
     let A = a0 + sstep(2800, 4300, e) * 0.35 * (lat > 29 ? 1 : 0.4) - sstep(900, 2200, e) * (1 - sstep(2800, 3600, e)) * 0.18;   // high and dry: Ladakh, Spiti; mid-height mountains catch the rain
     A = clamp(A, 0, 1);
-    const cl = { moist: clamp(0.5 - 0.5 * A + 0.03 + this.season * 0.3, 0.04, 0.9) };
+    const moistBase = clamp(0.5 - 0.5 * A + 0.03 + this.season * 0.3, 0.04, 0.9);
     const n1 = vnoise(gx * 0.33, gy * 0.33), n2 = vnoise(gx * 1.9 + 4.2, gy * 1.9 - 7.7), nf = vnoise(gx * 0.07 + 40, gy * 0.07 + 11), nb = vnoise(gx * 0.8 + 90, gy * 0.8 + 3);
+    const nM = vnoise(gx * 0.012 + 3, gy * 0.012 - 5), nA = vnoise(gx * 0.03 - 8, gy * 0.03 + 2);          // 3 km and 1 km patches
     const steep = clamp((1 - ny - 0.1) / 0.32, 0, 1);
-    const tone = 0.88 + 0.12 * n2;
-    let m = cl.moist + 0.06 * n1;
-    // ---- colours (linear). dry cracked loam is pale clay-brown; alluvial loam is darker grey-brown; humid soil is dark and rich
-    const dryC = [0.30, 0.185, 0.095], alluC = [0.16, 0.115, 0.07], richC = [0.075, 0.052, 0.03];
-    let soil = mixc(mixc(alluC, richC, sstep(0.5, 0.7, m)), dryC, sstep(0.55, 0.9, A));
+    const tone = 0.9 + 0.1 * n2 + 0.08 * nM;
+    let m = moistBase + 0.06 * n1;
+    // ---- the soil itself: dry loam -> garden soil -> tilled / wet mud with moisture, then the province tints
+    let soil = mixc(SOIL.dry, SOIL.garden, sstep(0.08, 0.45, m));
+    soil = mixc(soil, SOIL.tilled, sstep(0.5, 0.8, m) * 0.7);
+    soil = mixc(soil, SOIL.dry, sstep(0.6, 0.95, A) * 0.6);                 // desert: pale loam again
+    const bihar = lat > 24.2 && lat < 27.6 && lon > 83.2 && lon < 88.4;
+    let tal = 0, lat3 = 0;
+    if (bihar) {
+      for (const c of TAL) { const w = c[4] * blob(lat, lon, c); if (w > tal) tal = w; }
+      tal *= 1 - sstep(60, 110, e);
+      lat3 = lat < 25.4 ? sstep(110, 240, e + 40 * nM) : 0;                 // south: lateritic red ground on the highlands (Gaya, Nawada, Jamui, Kaimur, Rohtas)
+      soil = mixc(soil, PALE, 0.22 * sstep(0.1, 0.9, nA * 0.5 + 0.5) * (1 - tal));      // sandy-silty pale patches of the plain
+      soil = mixc(soil, TALC, tal * 0.75);
+      soil = mixc(soil, LATERITE, lat3 * 0.65);
+      if (lat > 26.75 && e < 160) { soil = mixc(soil, SOIL.tilled, 0.3); m = Math.min(0.9, m + 0.06); }   // the Terai: dark, damp
+      m = Math.min(0.9, m + 0.14 * tal);
+    }
     // ---- what covers it
-    const cultivable = ny > 0.985 && e < 800 && A < 0.78;                 // flat low ground that is not desert: the farmland
+    const cultivable = ny > 0.985 && e < 800 && A < 0.78 && tal < 0.55;       // flat low ground that is not desert or a clay pan: the farmland
     const f = (nf + 1) * 0.5;
-    let cover = COVER.GRASS, g = [0.115, 0.215, 0.07];
-    if (A > 0.7) { cover = COVER.BARE; g = soil; }                        // desert: bare cracked loam
-    else if (A > 0.5) { const sc = sstep(0.5, 0.7, A); cover = sc > 0.5 ? COVER.BARE : COVER.GRASS; g = mixc([0.2, 0.18, 0.08], soil, sc); }   // scrub fading to bare
+    let cover = COVER.GRASS, g;
+    // grass: a thick or thin cover of blades over the soil, young / mature / ageing / dry with the season and the region
+    const age = clamp(0.3 + 0.5 * A + 0.25 * nA - 0.15 * m, 0, 1);
+    const grassC = age < 0.5 ? mixc(G_YOUNG, G_MATURE, age * 2) : age < 0.8 ? mixc(G_MATURE, G_AGEING, (age - 0.5) / 0.3) : mixc(G_AGEING, G_DRY, (age - 0.8) / 0.2);
+    const dens = clamp(0.45 + 0.7 * (m - 0.3) - 0.9 * Math.max(0, A - 0.35) + 0.12 * n1, 0.08, 0.78);      // never a solid green sheet: the soil shows between the blades
+    g = mixc(soil, grassC, dens);
+    if (A > 0.7) { cover = COVER.BARE; g = soil; }                          // desert: bare cracked loam
+    else if (A > 0.5) { const sc = sstep(0.5, 0.7, A); cover = sc > 0.5 ? COVER.BARE : COVER.GRASS; g = mixc(mixc(soil, [0.22, 0.19, 0.08], 0.5 * (1 - sc)), soil, sc); }   // scrub fading to bare
     if (cultivable) {
-      // a patchwork of fields ~100 m across: ploughed, green crop, ripe crop, fallow
-      const k = f * 0.7 + (n1 + 1) * 0.15;
-      if (k < 0.3) { cover = COVER.PLOUGHED; g = mixc(soil, [0.11, 0.075, 0.045], 0.5); }
-      else if (k < 0.55) { cover = COVER.CROP; g = [0.1, 0.23, 0.06]; }
-      else if (k < 0.72) { cover = COVER.RIPE; g = [0.3, 0.235, 0.09]; }
-      else { cover = COVER.GRASS; g = [0.12, 0.2, 0.07]; }                // fallow / meadow strip
-    } else if (e > 180 && ny > 0.8 && A < 0.5) { cover = COVER.GRASS; g = mixc(g, [0.07, 0.15, 0.05], sstep(180, 420, e)); }
+      // small fields (60 x 40 m): ploughed, young crop, ripe crop / stubble, fallow; grass bunds between them
+      const fd = this._field(gx, gy), amp = 1 - sstep(10, 22, res);
+      const k = fd[0] * 0.6 + fd[2] * 0.4, mm = clamp(m + (fd[1] - 0.5) * 0.14, 0.04, 0.9);
+      const tilledS = mixc(soil, SOIL.tilled, 0.55 + 0.25 * fd[1]);
+      let c, cv;
+      if (k < 0.27) { cv = COVER.PLOUGHED; c = tilledS; }
+      else if (k < 0.54) { cv = COVER.CROP; c = mixc(tilledS, CROPG, 0.55); }
+      else if (k < 0.74) { cv = COVER.RIPE; c = mixc(tilledS, fd[1] < 0.45 ? STUBBLE : STRAW, 0.6); }
+      else { cv = COVER.GRASS; c = mixc(soil, grassC, clamp(dens + 0.08, 0.3, 0.72)); }
+      const bund = (1 - sstep(1, 3, res)) * (1 - sstep(0.03, 0.09, fd[3]));     // bunds are thinner than a far vertex spacing: only where the ground is sampled finely
+      if (bund > 0.01) { c = mixc(c, mixc(soil, grassC, 0.7), bund); if (bund > 0.5) cv = COVER.GRASS; }
+      const avg = mixc(mixc(soil, CROPG, 0.3), STRAW, 0.16);
+      c = mixc(c, avg, 0.22);                                                   // fields differ, but not like painted tiles
+      g = amp < 1 ? mixc(avg, c, amp) : c; cover = amp > 0.35 ? cv : COVER.GRASS; m = mm;
+    } else if (e > 180 && ny > 0.8 && A < 0.5) {
+      cover = COVER.GRASS; g = mixc(g, mixc(LITTER, soil, 0.25), sstep(180, 520, e) * 0.7);          // forest floor: leaf litter over the soil
+    }
     // forest belts and meadow with height (the trees themselves come with the forest layer)
-    if (A < 0.6) { g = mixc(g, [0.042, 0.095, 0.045], sstep(1500, 2000, e) * (1 - sstep(3000, 3400, e))); g = mixc(g, [0.13, 0.165, 0.07], sstep(2900, 3300, e)); }
+    if (A < 0.6) { g = mixc(g, mixc(LITTER, soil, 0.2), sstep(1500, 2000, e) * (1 - sstep(3000, 3400, e)) * 0.8); g = mixc(g, mixc(G_AGEING, soil, 0.25), sstep(2900, 3300, e)); }
     // bare rock / scree / snow
     const rockC = mixc([0.2, 0.19, 0.18], [0.26, 0.23, 0.2], (n2 + 1) * 0.5);
     const rockK = Math.max(sstep(4200, 4900, e), steep * 0.95);
@@ -69,7 +120,7 @@ export class Regions {
     g = mixc(g, [0.78, 0.8, 0.83], snow);
     if (snow > 0.5) hard = 1;
     if (rockK > 0.4 || snow > 0.2) { cover = COVER.BARE; m = 0.4; }          // rock / scree / snow: not dry-cracked, not mud
-    // patchy damp / dry spots, so a field is not one flat colour
+    this.lastSoil = soil;                                                       // the bare soil colour here (clods thrown by a wheel are this colour, whatever grows on it)
     out[0] = g[0] * tone; out[1] = g[1] * tone; out[2] = g[2] * tone;
     out[3] = clamp(m + 0.05 * nb, 0.03, 0.95); out[4] = cover; out[5] = hard;
     return out;

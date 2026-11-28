@@ -1,7 +1,8 @@
-// BHARAT UI: the position strip (lat / lon / height / distance driven / ground) and the developer panel
-//   (stand at a place to look at its ground, check the fetched heights against known real heights, see how the terrain loader is doing).
+// BHARAT UI: the position strip (lat / lon / height / distance driven / ground / the river under the car) and the developer panel
+//   (Bihar relief map with the rivers, the rivers with their width and depth, stand at a place or on a river to look at it, check the fetched heights against known real heights, terrain loader state).
 //   The panel is an inspection tool for the builder; the game itself has no teleport (the player drives).
-import { KNOWN, PLACES, HOME } from '../engines/bharat/bharat.js';
+import { KNOWN, PLACES, HOME, LEGACY, inBihar } from '../engines/bharat/bharat.js';
+import { BiharMap } from './biharmap.js';
 
 const CSS = `
 #bhHud{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(46px + var(--sab,0px));z-index:6;pointer-events:none;display:none;padding:5px 12px;background:rgba(10,11,13,.66);border:1px solid rgba(255,255,255,.1);border-radius:20px;font:600 12.5px/1.25 system-ui,sans-serif;letter-spacing:.02em;color:#eceef1;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis}
@@ -18,6 +19,10 @@ const CSS = `
 #bhSheet input{background:#14161a;border:1px solid rgba(255,255,255,.18);color:#eceef1;border-radius:6px;padding:9px 10px;font:inherit;width:130px}
 #bhSheet .go{background:var(--accent,#f5c400);color:#000;border:0;border-radius:6px;padding:10px 16px;font-weight:700}
 #bhSheet table{border-collapse:collapse;width:100%;max-width:640px;font-size:13px}#bhSheet td,#bhSheet th{padding:5px 8px;border-bottom:1px solid rgba(255,255,255,.08);text-align:left}
+#bhSheet canvas{width:100%;max-width:880px;height:auto;display:block;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:#0d0f12}
+#bhSheet .rv{display:grid;grid-template-columns:1fr auto;gap:2px 10px;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08);max-width:880px}
+#bhSheet .rv b{font-size:14.5px}#bhSheet .rv small{color:#8d939c;font-size:11.5px;display:block;line-height:1.35}
+#bhSheet .rv button{background:rgba(255,255,255,.07);color:#eceef1;border:1px solid rgba(255,255,255,.16);border-radius:6px;padding:9px 14px;font-weight:700}
 #bhSheet .ok{color:#46c37b}#bhSheet .bad{color:#e5484d}
 #bhSheet pre{margin:0;font:12px/1.5 ui-monospace,monospace;color:#cfd3d9;white-space:pre-wrap}
 `;
@@ -30,31 +35,56 @@ export function initBharatUI({ bharat, getPlayer, toast, $, inMenu }) {
   const btn = document.createElement('button'); btn.id = 'bBharat'; btn.textContent = 'Bharat';
   const tb = $('topbtns'); if (tb) tb.appendChild(btn);
   const sh = document.createElement('div'); sh.id = 'bhSheet'; document.body.appendChild(sh);
-  let open = false, t = 0;
+  let open = false, t = 0, map = null, mapBase = null, mapT = 0;
 
   const stats = () => { const s = bharat.stats(); return `status      ${bharat.status}${bharat.on ? (bharat.atHome ? ' (home frame, old proving ground present)' : ' (away from home)') : ''}\nheight tiles  loaded ${s.tilesLoaded}   failed ${s.tilesFailed}   asked ${s.tilesReq}\nterrain     chunks ${s.chunks}   visible ${s.leaves}   built ${s.built}   ${s.pending ? 'building...' : 'complete'}\nre-centres  ${s.rebases}   ground cells ${s.win}`; };
   function render() {
     const p = getPlayer(), here = p ? bharat.geo(p.body.pos[0], p.body.pos[1], p.body.pos[2]) : null;
-    sh.innerHTML = `<button class="x" id="bhX">✕</button><h3>Bharat</h3>
-<p class="note">Real ground, 1 : 1. The game has no teleport for the player: you drive. This panel is the builder's inspection tool: stand somewhere to look at its ground, and check that the heights we fetch match the real world.</p>
+    const rl = bharat.rivers.list(), qn = (q) => (q === 3 ? 'real route (OpenStreetMap)' : q === 1 ? 'Natural Earth route (about 1 km)' : 'hand-placed route (approximate)');
+    sh.innerHTML = `<button class="x" id="bhX">✕</button><h3>Bihar</h3>
+<p class="note">Real ground, 1 : 1, state by state: Bihar first. The game has no teleport for the player: you drive. This panel is the builder's inspection tool.</p>
 ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (no network or tile server blocked): the old flat ground is in use. It keeps retrying by itself.</p>'}
 <h4>Now</h4><pre id="bhNow">${here ? fmtLL(here.lat, here.lon) + '   height ' + here.alt.toFixed(0) + ' m' : ''}</pre>
+<h4>Map of Bihar (tap a spot to stand there)</h4>
+<canvas id="bhMap"></canvas><p class="note" id="bhMapNote"></p>
+<h4>Rivers: width and depth of each channel</h4>
+<p class="note">${bharat.rivers.status}. Widths and depths are estimates from the river type (no survey data); the channels are dry for now, the water engine comes later and fills them.</p>
+<div id="bhRivers">${rl.map((r) => `<div class="rv"><div><b>${r.name}</b> ${r.hi}<small>width ${r.W} m · deepest ${r.D} m below the dry-season water level${r.braid > 0.3 ? ' · braided (threads and islands)' : ''} · ${r.len.toFixed(0)} km in the map area<br>${qn(r.q)}${r.source ? ' · from ' + r.source : ''}</small></div><button data-id="${r.id}">Stand here</button></div>`).join('')}</div>
+<h4>Places</h4>
+<div class="grid" id="bhPlaces">${PLACES.map((q, i) => `<button class="pl" data-i="${i}"><b>${q[0]}</b><small>${q[3]}</small></button>`).join('')}</div>
+<h4>Go to lat / lon (inspection, Bihar only)</h4>
+<div class="row"><input id="bhLat" inputmode="decimal" placeholder="lat  26.1209"><input id="bhLon" inputmode="decimal" placeholder="lon  85.3647"><button class="go" id="bhGo">Go</button></div>
 <h4>Loader</h4><pre id="bhStats">${stats()}</pre>
 <h4>Check heights against the real world</h4>
 <div class="row"><button class="go" id="bhCheck">Run height self-check</button><span class="note" id="bhCheckNote"></span></div>
-<table id="bhTable"></table>
-<h4>Go to lat / lon (inspection)</h4>
-<div class="row"><input id="bhLat" inputmode="decimal" placeholder="lat  26.1209"><input id="bhLon" inputmode="decimal" placeholder="lon  85.3647"><button class="go" id="bhGo">Go</button></div>
-<h4>Places (look at the region's ground)</h4>
-<div class="grid" id="bhPlaces">${PLACES.map((q, i) => `<button class="pl" data-i="${i}"><b>${q[0]}</b><small>${q[3]}</small></button>`).join('')}</div>`;
+<table id="bhTable"></table>`;
+    startMap();
     sh.querySelector('#bhX').onclick = () => close();
-    sh.querySelector('#bhGo').onclick = async () => { const la = parseFloat(sh.querySelector('#bhLat').value), lo = parseFloat(sh.querySelector('#bhLon').value); if (!(la > 5 && la < 38 && lo > 66 && lo < 99)) { toast('Enter a latitude 5 - 38 and longitude 66 - 99 (Bharat)', 'Go to'); return; } close(); await bharat.teleport(la, lo, 0); };
+    sh.querySelector('#bhGo').onclick = async () => { const la = parseFloat(sh.querySelector('#bhLat').value), lo = parseFloat(sh.querySelector('#bhLon').value); if (!(la > 24 && la < 27.9 && lo > 83 && lo < 88.7)) { toast('Only Bihar so far: latitude 24.3 - 27.5, longitude 83.3 - 88.3', 'Go to'); return; } close(); await bharat.teleport(la, lo, 0); };
+    for (const b of sh.querySelectorAll('#bhRivers button')) b.onclick = async () => { const q = bharat.rivers.stand(b.dataset.id); if (!q) { toast('No part of this river lies inside the map area', 'Rivers'); return; } close(); await bharat.teleport(q.lat, q.lon, 0); toast('On the river bank', b.dataset.id); };
     for (const b of sh.querySelectorAll('.pl')) b.onclick = async () => { const q = PLACES[+b.dataset.i]; close(); await bharat.teleport(q[1], q[2], 0); toast(q[0], q[3]); };
     sh.querySelector('#bhCheck').onclick = async () => {
       const tab = sh.querySelector('#bhTable'), note = sh.querySelector('#bhCheckNote'); tab.innerHTML = '<tr><th>Place</th><th>Real</th><th>Fetched</th><th></th></tr>'; note.textContent = 'fetching tiles...';
       const rows = await bharat.selfCheck(KNOWN, (r) => { tab.insertAdjacentHTML('beforeend', `<tr><td>${r.name}</td><td>${r.want} m</td><td>${r.got === r.got ? r.got.toFixed(1) + ' m' : 'not fetched'}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'OK' : 'CHECK'}</td></tr>`); });
       const ok = rows.filter((r) => r.ok).length; note.textContent = `${ok} of ${rows.length} agree with the real heights (within the tolerance for each place)`;
     };
+  }
+  function mapOverlay() {
+    if (!map) return;
+    const p = getPlayer(), g = p ? bharat.geo(p.body.pos[0], p.body.pos[1], p.body.pos[2]) : null;
+    map.draw({ lines: bharat.rivers.lines(), places: PLACES, player: g && bharat.on ? g : null, tapNote: map.base ? 'tap = stand there' : '' });
+  }
+  function startMap() {
+    const cv = sh.querySelector('#bhMap'), note = sh.querySelector('#bhMapNote'); if (!cv) return;
+    map = new BiharMap(cv);
+    cv.onclick = async (e) => {
+      const r = cv.getBoundingClientRect(), g = map.geo((e.clientX - r.left) / r.width * map.W, (e.clientY - r.top) / r.height * map.H);
+      if (!inBihar(g[0], g[1])) { toast('That is outside Bihar', 'Map'); return; }
+      close(); await bharat.teleport(g[0], g[1], 0); toast(fmtLL(g[0], g[1]), 'Map');
+    };
+    if (mapBase) { map.base = mapBase; mapOverlay(); return; }
+    mapOverlay();
+    map.build((m) => { map.msg = m; if (note) note.textContent = m; if (!map.base) mapOverlay(); }).then(() => { if (map && map.base) { mapBase = map.base; mapOverlay(); } });
   }
   function show() { open = true; render(); sh.style.display = 'block'; btn.classList.add('on'); }
   function close() { open = false; sh.style.display = 'none'; btn.classList.remove('on'); }
@@ -65,14 +95,17 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
     t -= dt; if (t > 0) return; t = 0.2;
     const p = getPlayer(); if (!p) return;
     const b = p.body.pos, g = bharat.geo(b[0], b[1], b[2]);
+    if (bharat.on && !LEGACY) for (const id of ['bSpawn', 'bCity', 'bStreet']) { const e = $(id); if (e && e.style.display !== 'none') e.style.display = 'none'; }   // the old city / NPC world is hidden
     if (bharat.on && !(inMenu && inMenu())) {
       const km = bharat.odo / 1000;
       hud.style.display = 'block';
-      hud.innerHTML = `<b>${fmtLL(g.lat, g.lon)}</b> <i>·</i> ${g.alt.toFixed(0)} m <i>·</i> ${bharat.surface || ''} <i>·</i> ${km < 10 ? km.toFixed(2) : km.toFixed(1)} km driven`;
+      const rn = bharat.riverNow, rtxt = rn ? (rn.inChannel ? ` <i>·</i> <b>${rn.name}${rn.hi ? ' ' + rn.hi : ''}</b> channel, bed ${rn.depth.toFixed(1)} m below the water level` : ` <i>·</i> by the ${rn.name}`) : '';
+      hud.innerHTML = `<b>${fmtLL(g.lat, g.lon)}</b> <i>·</i> ${g.alt.toFixed(0)} m <i>·</i> ${bharat.surface || ''}${rtxt} <i>·</i> ${km < 10 ? km.toFixed(2) : km.toFixed(1)} km driven`;
     } else hud.style.display = 'none';
     if (open) {
       const n = sh.querySelector('#bhNow'); if (n) n.textContent = fmtLL(g.lat, g.lon) + '   height ' + g.alt.toFixed(0) + ' m';
       const s = sh.querySelector('#bhStats'); if (s) s.textContent = stats();
+      mapT -= 0.2; if (mapT <= 0) { mapT = 1; mapOverlay(); }
     }
   }
   return { tick, show, close };

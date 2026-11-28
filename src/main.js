@@ -960,7 +960,7 @@ function frame(t) {
   r.begin({ eye: camPos, target: camLook, fov: camFov, near: camMode === 2 || camMode === 3 || (lab && lab.active) || person.active ? 0.25 : 0.4, far: 9000, shadowCenter: [player.body.pos[0], player.body.pos[1] - 1, player.body.pos[2]] });
   fx.beginBlobs();
   const _d0 = performance.now();
-  if (bharat) scene.groundPlane = !bharat.on || !bharat.T.nearReady;   // the old flat lawn shows only until the real ground within 400 m is built
+  if (bharat) scene.groundPlane = !bharat.on;   // the old flat lawn is only the offline fallback: with real ground it never shows (the terrain builds a coarse chunk at once where it has none)
   scene.draw(camPos);
   if (bharat) bharat.draw();
   if (lab && lab.active && lab.draw) lab.draw(r);

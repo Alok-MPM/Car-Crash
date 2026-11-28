@@ -8,8 +8,11 @@ import { Dem } from './dem.js';
 import { Terrain } from './terrain.js';
 import { TerrainWindow } from './terrainwin.js';
 import { Frame, toTile, geoDist } from './geo.js';
+import { BIHAR_BBOX } from './bihardata.js';
+import { inBihar } from './rivers.js';
 
 export const HOME = { lat: 26.1209, lon: 85.3647, name: 'Muzaffarpur', E0: 54 };
+export const LEGACY = false;                         // the old hand-built proving ground + city is hidden: the game is only the real land (state by state, Bihar first)
 export const PLATEAU = [-700, -6300, 4100, 500];     // x0, z0, x1, z1 of the flat platform under the legacy world (home frame)
 const STAMP = { x0: PLATEAU[0], z0: PLATEAU[1], x1: PLATEAU[2], z1: PLATEAU[3], y: 0, blend: 300 };
 const REB = 7000, SNAP = 4096;                         // re-centre when the player is 7 km from the origin; shift by a multiple of the biggest chunk
@@ -27,6 +30,15 @@ export class Bharat {
     this.homeFrame = null; this.status = 'starting';
     this.odo = 0; this._last = null; this.region = [1, 1, 0, 1]; this.surface = ''; this._surfT = 0; this.rebases = 0;
     this.moist = 0.3; this.cover = 0.25; this._pb = { moist: 0.3, cover: 0.25 };
+    this.rivers = this.T.rivers; this.riverNow = null; this._riverT = 0;
+    this.rivers.onChange = () => this._riversChanged();
+  }
+  // the real river routes arrived (or the baked ones were replaced) while the game runs: the channels are carved again, and the car is lifted if the ground came up under it
+  _riversChanged() {
+    if (!this.on) return;
+    const T = this.T, p = this.api.pos();
+    T.invalidate(); this.tw.reset(); this.tw.update(T, p[0], p[2], 1e9); T.update(p[0], p[2], 400);
+    const gy = T.h(p[0], p[2]); if (p[1] < gy + 0.3) this.api.shift(0, gy + 0.6 - p[1], 0);
   }
   get Z() { return this.dem.zoom; }
   _pix(lat, lon) { const t = toTile(lat, lon, this.Z); return [t[0] * 256, t[1] * 256]; }
@@ -43,21 +55,22 @@ export class Bharat {
   }
   // boot: fetch the heights round home; with them the real terrain is on, without them (offline) the game runs on its flat legacy ground and keeps trying
   async init(ms = 9000) {
+    const rp = this.rivers.loadReal(30000).catch(() => false);          // the real river routes (instant when kept on the device)
     const ok = await this._tiles(HOME.lat, HOME.lon, 3200, ms);
-    if (ok) { this.enable(); return true; }
+    if (ok) { await Promise.race([rp, sleep(5000)]); this.enable(); return true; }
     this.status = 'offline';
     return false;
   }
   enable() {
     const e = this.dem.elevGeo(HOME.lat, HOME.lon);
     this.homeFrame = new Frame(HOME.lat, HOME.lon, e === e ? Math.round(e * 100) / 100 : HOME.E0);
-    this.T.stamps = [STAMP];
+    this.T.stamps = LEGACY ? [STAMP] : [];
     this.T.setFrame(this.homeFrame);
     this.world.terrain = this.T; this.r.terrWin = this.tw;
-    const s = this.soil; s.T = this.T; s.win = this.tw; s.legacy = { on: true, plateau: PLATEAU };
+    const s = this.soil; s.T = this.T; s.win = this.tw; s.legacy = { on: LEGACY, plateau: PLATEAU };
     this.tw.reset(); const p = this.api.pos(); this.tw.update(this.T, p[0], p[2], 1e9);
-    s.setLegacy(true);
     this.on = true; this.atHome = true; this.off = [0, 0]; this.status = 'on';
+    if (LEGACY) s.setLegacy(true); else this._park();      // hidden: out of physics, out of sight
     this.T.update(p[0], p[2], 800);
   }
   // each frame, before physics: re-centre the world when the player has driven 7 km from the origin
@@ -84,7 +97,7 @@ export class Bharat {
   _rebase(sx, sz) {
     const T = this.T, w = this.world, was = this.atHome;
     const newOff = this.off ? [this.off[0] + sx, this.off[1] + sz] : null;
-    const toHome = !!newOff && newOff[0] === 0 && newOff[1] === 0;
+    const toHome = LEGACY && !!newOff && newOff[0] === 0 && newOff[1] === 0;
     let frame;
     if (toHome) frame = this.homeFrame;
     else { const g = T.localToGeo(sx, sz), e = T.elev(sx, sz); frame = new Frame(g[0], g[1], Math.round(e)); }
@@ -127,6 +140,7 @@ export class Bharat {
         this.moist = m; this.cover = this._pb.cover;
       }
       const sf = this.soil.surfaceAt(pl[0], pl[2], 3500, 0, 0, this.soil._sf); this.surface = sf.name;
+      this.riverNow = this.T.rivers.at(pl[0], pl[2]);
     }
     this.soil.region = this.region;
   }
@@ -154,10 +168,11 @@ export class Bharat {
   // the developer's inspection tool: stand at a lat / lon (there is no teleport in the game itself)
   async teleport(lat, lon, yaw = 0) {
     if (!this.on && !this.homeFrame) { this.api.toast('Height data is not available (offline)', 'Terrain'); return false; }
+    if (!(lat >= BIHAR_BBOX[0] - 0.3 && lat <= BIHAR_BBOX[2] + 0.3 && lon >= BIHAR_BBOX[1] - 0.3 && lon <= BIHAR_BBOX[3] + 0.3)) { this.api.toast('Only Bihar is built so far (state by state)', 'Go to'); return false; }
     this.api.busy('Loading the ground at ' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ' ...');
     const ok = await this._tiles(lat, lon, 3200, 25000);
     if (!ok) { this.api.busy(null); this.api.toast('The height tiles did not arrive (network)', 'Terrain'); return false; }
-    const home = geoDist(lat, lon, HOME.lat, HOME.lon) < 3;
+    const home = LEGACY && geoDist(lat, lon, HOME.lat, HOME.lon) < 3;
     const T = this.T;
     if (this.atHome && !home) this._park();
     this.api.clearTransients();
@@ -181,28 +196,27 @@ export class Bharat {
 
 // known places and their real heights (m): [name, lat, lon, height, tolerance]
 export const KNOWN = [
-  ['Muzaffarpur', 26.1209, 85.3647, 54, 25], ['Patna', 25.5941, 85.1376, 53, 25], ['Delhi', 28.6139, 77.2090, 216, 30], ['Mumbai (Nariman Pt)', 18.9256, 72.8242, 8, 18],
-  ['Kanyakumari', 8.0883, 77.5385, 3, 18], ['Jaisalmer', 26.9157, 70.9083, 225, 40], ['Srinagar', 34.0837, 74.7973, 1585, 50], ['Leh', 34.1526, 77.5771, 3524, 80],
-  ['Kedarnath temple', 30.7352, 79.0669, 3583, 90], ['Gangotri temple', 30.9946, 78.9397, 3100, 90], ['Kanchenjunga summit', 27.7025, 88.1475, 8586, 170],
+  ['Muzaffarpur', 26.1209, 85.3647, 54, 25], ['Patna', 25.5941, 85.1376, 53, 25], ['Gaya', 24.7955, 84.9994, 111, 35], ['Bhagalpur', 25.2425, 86.9842, 50, 25],
+  ['Darbhanga', 26.1542, 85.8918, 50, 25], ['Purnia', 25.7771, 87.4753, 35, 25], ['Raxaul', 26.9837, 84.8504, 70, 30], ['Kishanganj', 26.1000, 87.9500, 40, 25],
 ];
-// places to stand at, for looking at a region's ground (developer tool): [name, lat, lon, note]
+// places to stand at, for looking at Bihar's ground and rivers (developer tool): [name, lat, lon, note]
 export const PLACES = [
-  ['Muzaffarpur (home)', 26.1209, 85.3647, 'Gangetic alluvial plain, the old proving ground'],
-  ['Patna (Ganga bank)', 25.6205, 85.1900, 'alluvial, river city'],
-  ['Jaisalmer (Thar)', 26.9157, 70.9083, 'dry cracked soil, desert scrub'],
-  ['Bhuj (Kutch)', 23.2420, 69.6669, 'dry, salt flats near'],
-  ['Delhi', 28.6139, 77.2090, 'plain'],
-  ['Guwahati (Assam)', 26.1445, 91.7362, 'humid, lush, wet soil'],
-  ['Kolkata (Bengal)', 22.5726, 88.3639, 'delta, humid'],
-  ['Kochi (Kerala)', 9.9312, 76.2673, 'humid coast'],
-  ['Munnar hills', 10.0889, 77.0595, 'Western Ghats'],
-  ['Mumbai', 18.9256, 72.8242, 'coast'],
-  ['Chennai', 13.0827, 80.2707, 'coast'],
-  ['Kanyakumari', 8.0883, 77.5385, 'southern tip'],
-  ['Shimla', 31.1048, 77.1734, 'mid Himalaya'],
-  ['Kedarnath', 30.7352, 79.0669, 'high Himalaya, 3,583 m'],
-  ['Gangotri', 30.9946, 78.9397, 'Ganga source valley'],
-  ['Leh (Ladakh)', 34.1526, 77.5771, 'cold desert, 3,500 m'],
-  ['Gurudongmar Lake', 28.0222, 88.7131, '5,148 m, Sikkim'],
-  ['Kanchenjunga summit', 27.7025, 88.1475, '8,586 m: highest point of Bharat'],
+  ['Muzaffarpur (home)', 26.1209, 85.3647, 'alluvial plain, Burhi Gandak city'],
+  ['Patna (Ganga)', 25.6215, 85.1700, 'the Ganga at the capital'],
+  ['Hajipur-Sonepur', 25.6900, 85.1900, 'Gandak meets the Ganga'],
+  ['Gaya (Falgu)', 24.7955, 84.9994, 'dry sandy Falgu, hills round'],
+  ['Bodh Gaya', 24.6961, 84.9869, 'Falgu, lateritic soil'],
+  ['Rajgir hills', 25.0270, 85.4210, 'hills of south Bihar'],
+  ['Bhagalpur (Ganga)', 25.2425, 86.9842, 'wide Ganga, Chandan'],
+  ['Munger', 25.3708, 86.4734, 'Ganga bend, hills'],
+  ['Darbhanga', 26.1542, 85.8918, 'Kamla-Bagmati plain'],
+  ['Purnia', 25.7771, 87.4753, 'Kosi-Mahananda plain'],
+  ['Kishanganj', 26.1000, 87.9500, 'humid north-east, Mahananda'],
+  ['Valmiki Nagar', 27.4300, 84.0000, 'Gandak barrage, Terai under Nepal'],
+  ['Raxaul', 26.9837, 84.8504, 'Nepal border, Terai'],
+  ['Sasaram', 24.9500, 84.0300, 'west, near Kaimur'],
+  ['Kaimur hills', 24.7500, 83.6000, 'plateau and forest'],
+  ['Kursela (Kosi-Ganga)', 25.4333, 87.2667, 'Kosi meets the Ganga'],
+  ['Buxar (Ganga enters)', 25.5650, 83.9780, 'Ganga at the UP border'],
 ];
+export { inBihar };

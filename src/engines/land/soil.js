@@ -23,8 +23,9 @@ const vnoise = (x, z, s) => { const i = Math.floor(x), j = Math.floor(z), fx = x
 const stoch = (x) => (x + Math.random()) | 0;
 // colours of the soil profile (linear), the same as the ground shader: crust, moist topsoil, clay subsoil, parent material
 const SOIL = [[0.182, 0.097, 0.045], [0.087, 0.038, 0.018], [0.267, 0.121, 0.045], [0.389, 0.241, 0.121]];
-const GRASS = [0.1, 0.22, 0.05];
-const soilCol = (dep, k) => { const a = dep < 0.05 ? 0 : dep < 0.16 ? 1 : dep < 0.36 ? 2 : 3, c = SOIL[a], e = 0.78 + k * 0.4; return [c[0] * e, c[1] * e, c[2] * e]; };
+const GRASS = [0.1, 0.22, 0.05], STRAW = [0.42, 0.34, 0.11], CROPG = [0.12, 0.25, 0.06];
+// rs: the region's own soil colour (regions.js): crust and topsoil clods are that colour, the clay and parent material deeper down keep the profile's colours
+const soilCol = (dep, k, rs) => { const a = dep < 0.05 ? 0 : dep < 0.16 ? 1 : dep < 0.36 ? 2 : 3, e = 0.78 + k * 0.4; if (rs && a < 2) { const f = a === 0 ? 1 : 0.55; return [rs[0] * f * e, rs[1] * f * e, rs[2] * f * e]; } const c = SOIL[a]; return [c[0] * e, c[1] * e, c[2] * e]; };
 
 export class SoilField {
   // trees: [{ x, z, r0 }] bare root zones; isHard(x, z): true on road, paver, floor or water (no deformation there)
@@ -87,7 +88,9 @@ export class SoilField {
     let o = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const a = j * v + i, b = a + 1, c = a + v, d = c + 1; idx[o++] = a; idx[o++] = c; idx[o++] = d; idx[o++] = a; idx[o++] = d; idx[o++] = b; }
     const mat = { kind: 7, flake: 1, base: [0.11, 0.23, 0.065], texScale: 1, poly: 1, terr: true };
-    return this.r.createMesh({ pos, nrm, col, uv, idx }, { groups: [{ start: 0, count: idx.length, mat }], radius: 30 });
+    const m = this.r.createMesh({ pos, nrm, col, uv, idx }, { groups: [{ start: 0, count: idx.length, mat }], radius: 30 });
+    m.brad = 1e6;   // the vertex shader lifts the patch onto the real ground (hundreds of metres above y = 0 on a hill): it must never be frustum-culled by its flat y = 0 bounds
+    return m;
   }
   _recentre(bx0, bz0) {
     this.bx0 = bx0; this.bz0 = bz0;
@@ -211,7 +214,7 @@ export class SoilField {
     let hard = 0;
     if (!inLeg && this.win && this.win.at(x, z, this._ph)) { m = this._ph.moist; cov = this._ph.cover; hard = this._ph.hard || 0; }
     if (hard) {   // bare rock / scree (1) or snow and ice (2): no sinking, no dust, no mud
-      o.sink = 0.003; o.grip = hard === 2 ? 0.42 : 1; o.rr = hard === 2 ? 1.5 : 1; o.dust = 0; o.mud = 0; o.m = m; o.cover = 0; o.daldal = false; o.name = hard === 2 ? 'Snow and ice' : 'Bare rock';
+      o.sink = 0.003; o.grip = hard === 2 ? 0.42 : 1; o.rr = hard === 2 ? 1.5 : 1; o.dust = 0; o.mud = 0; o.m = m; o.cover = 0; o.daldal = false; o.grassy = false; o.name = hard === 2 ? 'Snow and ice' : 'Bare rock';
       return o;
     }
     let comp = 0; { const oo = this._off(Math.floor(x / CELL), Math.floor(z / CELL)); if (oo >= 0) comp = this.data[oo + 2] / 255; }
@@ -226,7 +229,7 @@ export class SoilField {
     const sf = Math.min(1, (speed || 0) / 2.2);
     o.dust = (!grassy && m < 0.32) ? Math.pow(1 - m / 0.32, 1.35) * (sf + slip * 0.7) : 0;
     o.mud = m > 0.48 ? Math.min(1.6, ((m - 0.48) / 0.42) * (sf * 1.15 + slip * 0.95)) : 0;
-    o.m = m; o.cover = cov; o.daldal = dal > 0.45;
+    o.m = m; o.cover = cov; o.daldal = dal > 0.45; o.grassy = !!grassy;
     o.name = dal > 0.45 ? 'Daldal (swamp)' : m > 0.65 ? 'Keechar (mud)' : grassy && cov < 0.4 ? 'Grassy turf' : till ? 'Kheti furrow' : cov > 0.62 ? 'Standing crop' : m > 0.32 ? 'Moist loam' : m < 0.14 ? 'Dry cracked loam' : 'Alluvial loam';
     return o;
   }
@@ -396,13 +399,14 @@ export class SoilField {
     if (vol > 0) this._heap(x + ux * (0.4 + 0.04 * Math.min(vs, 12)), z + uz * (0.4 + 0.04 * Math.min(vs, 12)), 0.3, vol * 1.3);
     if (!fxs || fxs.ps.length > 1900) return;
     let n = Math.min(5, vs * 0.1 * lk * dt * 60 * (player ? 1 : 0.5)); n = (n | 0) + (Math.random() < n % 1 ? 1 : 0);
-    const st = this.stateAt(x, z), grassy = st[1] < 0.55;
+    const rs = this.T && this.T.soilColourAt ? this.T.soilColourAt(x, z).slice() : null;
+    const st = this.stateAt(x, z), grassy = sf.grassy && st[1] < 0.55;     // tufts only fly where grass really grows (never green bits off bare dry soil)
     for (let k = 0; k < n; k++) {
       const sp = 0.8 + Math.random() * 0.22 * vs, vy = 1.6 + Math.random() * Math.min(5.5, 0.2 * vs + 1);
       const v = [bv[0] * 0.6 + ux * sp + (Math.random() - 0.5) * 1.8 + lx * (Math.random() - 0.5), vy, bv[2] * 0.6 + uz * sp + (Math.random() - 0.5) * 1.8 + lz * (Math.random() - 0.5)];
       const p = [x + (Math.random() - 0.5) * hw * 1.6, gy + 0.06, z + (Math.random() - 0.5) * 0.2];
-      if (grassy && Math.random() < 0.6) fxs.tuft(p, v, GRASS);
-      else fxs.clod(p, v, soilCol(st[0] + Math.random() * 0.03, Math.random()));
+      if (grassy && Math.random() < 0.6) fxs.tuft(p, v, sf.cover > 0.9 ? STRAW : sf.cover > 0.62 ? CROPG : GRASS);
+      else fxs.clod(p, v, soilCol(st[0] + Math.random() * 0.03, Math.random(), rs));
     }
     if (!grassy && vs > 4 && Math.random() < 0.07 * dt * 60) fxs.smoke([x, gy + 0.1, z], [bv[0] * 0.3 + ux * 0.8, 0.5, bv[2] * 0.3 + uz * 0.8], 0.35 + 0.05 * Math.min(vs, 10), 1.4, [0.5, 0.4, 0.3], 0.07);   // only a thin brown dust from dry bare soil, never tyre smoke
   }

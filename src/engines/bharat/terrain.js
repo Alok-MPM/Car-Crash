@@ -6,6 +6,7 @@
 //   coarser parent, chunk edges have skirts, so there are never holes.
 import { toTile, fromTile } from './geo.js';
 import { Regions } from './regions.js';
+import { Rivers } from './rivers.js';
 
 const TS = 256;
 const hash2 = (i, j) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -28,6 +29,7 @@ export class Terrain {
     this.stats = { built: 0, leaves: 0, hits: 0 };
     this.detailOn = true;
     this.reg = new Regions(); this._gc = [0, 0, 0, 0, 0, 0];
+    this.rivers = new Rivers(this);                    // named river channels carved into h() (rivers.js)
     this._ceil = new Map();
     const prev = dem.onChange;
     dem.onChange = (t) => { this._ceil.clear(); if (prev) prev(t); };
@@ -43,6 +45,7 @@ export class Terrain {
     // true ground metres per pixel along each axis at this latitude (web-Mercator is conformal only on a sphere; on the ellipsoid the two differ by about half a percent)
     const k = 360 / (TS * 2 ** this.Z), cl = Math.cos(frame.lat0 * Math.PI / 180);
     this.sx = frame.mPerDegLon * k; this.sz = frame.mPerDegLat * cl * k; this.s = Math.min(this.sx, this.sz);
+    this.rivers.rebuild();
   }
   dropChunks() { for (const c of this.chunks.values()) if (c.mesh) this.r.deleteMesh(c.mesh); this.chunks.clear(); this.visible = []; this.lastCam = [1e12, 1e12]; }
   // global pixel coordinates of a local point, and back (the player is moved through these on a re-centre, so the ground under it never jumps)
@@ -74,6 +77,7 @@ export class Terrain {
       y += amp * (0.55 * vnoise(gx * 0.9, gy * 0.9) + 0.3 * vnoise(gx * 2.3 + 17.1, gy * 2.3 + 5.7) + 0.15 * vnoise(gx * 6.1 + 3.3, gy * 6.1 + 9.1));
     }
     if (this.carve) y += this.carve(x, z, y);
+    if (this.rivers.on) y -= this.rivers.eval(x, z).depth;      // the river channels: real depth below the surrounding ground
     for (let i = 0; i < this.stamps.length; i++) {
       const p = this.stamps[i], dx = Math.max(p.x0 - x, 0, x - p.x1), dz = Math.max(p.z0 - z, 0, z - p.z1);
       const d = Math.hypot(dx, dz);
@@ -148,14 +152,17 @@ export class Terrain {
   }
   // aridity of the region at a local point (cached per chunk / window)
   baseClimate(x, z) { const g = this.localToGeo(x, z); return { a0: this.reg.base(g[0], g[1]), lat: g[0] }; }
+  // the bare soil colour (linear) at a point, whatever grows on it: clods and dust thrown by a wheel take it
+  soilColourAt(x, z) { const o = this._sc || (this._sc = [0, 0, 0, 0, 0, 0]); this.groundAt(x, z, this.elev(x, z), this.slopeNy(x, z), this.baseClimate(x, z), o, 0.5); return this.reg.lastSoil; }
   // out: [r, g, b, moisture, cover, hard]. e: real elevation (m).
-  groundAt(x, z, e, ny, cl, out) {
+  groundAt(x, z, e, ny, cl, out, res = 0.5) {
     const gx = this.gx0 + x / this.sx, gy = this.gy0 + z / this.sz;
-    this.reg.at(cl.a0, cl.lat, e, ny, gx, gy, out);
+    this.reg.at(cl.a0, cl.lat, e, ny, gx, gy, out, res);
     const sw = this.stampW(x, z);
     if (sw > 0) {   // on a hand-built platform the ground is the old proving-ground lawn
       out[0] += (0.12 - out[0]) * sw; out[1] += (0.22 - out[1]) * sw; out[2] += (0.07 - out[2]) * sw; out[3] += (0.3 - out[3]) * sw; out[4] += (0.25 - out[4]) * sw; out[5] *= 1 - sw;
     }
+    this.rivers.ground(x, z, out);                      // sand / silt bed of a river channel
     if (this.carveColor) { const k = this.carveColor(x, z); if (k > 0) { out[0] += (0.33 - out[0]) * k; out[1] += (0.27 - out[1]) * k; out[2] += (0.18 - out[2]) * k; out[4] = 0; out[3] = Math.max(out[3], 0.5 * k); } }
     return out;
   }
@@ -176,7 +183,7 @@ export class Terrain {
       const nx = H[g - 1] - H[g + 1], nz = H[g - G] - H[g + G], ny = 2 * st, l = Math.hypot(nx, ny, nz);
       pos[o * 3] = i * st - S / 2; pos[o * 3 + 1] = y - yb; pos[o * 3 + 2] = j * st - S / 2;
       nrm[o * 3] = nx / l; nrm[o * 3 + 1] = ny / l; nrm[o * 3 + 2] = nz / l;
-      this.groundAt(vx, vz, y + this.E0, this.slopeNy(vx, vz), cl, gc);
+      this.groundAt(vx, vz, y + this.E0, this.slopeNy(vx, vz), cl, gc, st);
       col[o * 3] = gc[0]; col[o * 3 + 1] = gc[1]; col[o * 3 + 2] = gc[2];
       uv[o * 2] = gc[3]; uv[o * 2 + 1] = gc[4];
     }
@@ -236,7 +243,7 @@ export class Terrain {
     };
     for (let j = Math.floor((cz - REACH) / TS0); j <= Math.floor((cz + REACH) / TS0); j++) for (let i = Math.floor((cx - REACH) / TS0); i <= Math.floor((cx + REACH) / TS0); i++) rec(top, i, j);
     leaves.sort((a, b) => a[3] - b[3]);
-    const t0 = performance.now(); let built = 0, missing = 0, nearMiss = 0; const out = [], seen = new Set();
+    const t0 = performance.now(); let built = 0, missing = 0, nearMiss = 0, holes = 0; const out = [], seen = new Set();
     for (const [l, i, j, dd] of leaves) {
       let c = this._chunk(l, i, j, false);
       if (!c && (built === 0 || performance.now() - t0 < ms)) { const had = this.stats.built; c = this._chunk(l, i, j, true); if (this.stats.built > had) built++; }
@@ -244,6 +251,10 @@ export class Terrain {
       if (!c) {   // not built yet: the nearest built ancestor stands in for it (sunk a little, so a finer neighbour that exists always shows over it)
         missing++; if (dd < 400) nearMiss++;
         for (let a = l + 1, ai = i >> 1, aj = j >> 1; a < LEVELS && !c; a++, ai >>= 1, aj >>= 1) { c = this._chunk(a, ai, aj, false); if (c) drop = 0.45 * (a - l); }
+        if (!c && holes < 2) {   // nothing built covers this leaf: a coarser ancestor is built at once (ahead of the time budget), so the ground never has a hole to see through
+          const sh = Math.min(LEVELS - 1, l + 3) - l, b = sh > 0 ? this._chunk(l + sh, i >> sh, j >> sh, true) : null;
+          if (b) { c = b; drop = 0.45 * sh; holes++; }
+        }
         if (!c) continue;
       }
       const key = c.level + ':' + c.ci + ':' + c.cj; if (seen.has(key)) continue; seen.add(key);
