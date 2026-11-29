@@ -381,7 +381,7 @@ void main(){
         cov = ci * 0.25; moist = (code - ci * 50.) / 49.;
         if (code > 253.5) { cov = 0.; moist = 0.4; }      // 254 / 255: bare rock / snow (hard ground)
       }
-      fl = (cov < 0.12 || (cov > 0.37 && cov < 0.62)) ? 2. : 1.;
+      fl = 2.;      // the terrain ground is ALWAYS soil (EdgeSoil): lumps, cracks, furrows, its own real colour. Grass and crops are blades drawn on top of it (grass shader), never green paint on the ground
     }
     vec2 gp = vWorldMod.xz * uTexScale;
     float pwg = pw * uTexScale;
@@ -422,6 +422,18 @@ void main(){
         float fu = dot(gp, vec2(cos(ang), sin(ang))) * 6.2832 / 0.5;
         albedo *= mix(1., 0.82 + 0.2 * (0.5 + 0.5 * sin(fu)), (1. - smoothstep(20., 80., ddt)) * bl(2., pwg));
       }
+      // far away only: the blades are too small to draw beyond ~20 m, so the ground takes on the average of soil + blade area (what a real field looks like from a distance). Near the camera: 0, the soil stays soil.
+      float vegK = smoothstep(6., 50., dist);
+      if (vegK > 0.001 && cov > 0.1 && cov < 4.) {
+        float wG = smoothstep(0.1, 0.2, cov) * (1. - smoothstep(0.3, 0.4, cov)), wC = smoothstep(0.6, 0.7, cov) * (1. - smoothstep(0.82, 0.9, cov)), wR = smoothstep(0.82, 0.9, cov);
+        float gdn = clamp(0.45 + 0.9 * (moist - 0.3), 0.06, 0.78), age = clamp(0.83 - 1.15 * moist, 0., 1.);
+        vec3 gcol = mix(mix(vec3(0.1, 0.19, 0.05), vec3(0.21, 0.2, 0.07), smoothstep(0.5, 0.8, age)), vec3(0.34, 0.28, 0.12), smoothstep(0.8, 1., age));
+        float fG = wG * gdn, fC = wC * 0.5, fR = wR * 0.55, fr = fG + fC + fR;
+        if (fr > 0.001) {
+          vec3 vc = (gcol * fG + vec3(0.1, 0.19, 0.055) * fC + vec3(0.3, 0.23, 0.095) * fR) / fr;
+          albedo = mix(albedo, vc * (0.85 + 0.3 * n0), fr * vegK);
+        }
+      }
       // wet soil is darker and glossy (keechar when it is soaked)
       albedo *= mix(1., 0.5, wetT);
       albedo = mix(albedo, vec3(0.05, 0.034, 0.02), smoothstep(0.7, 0.95, moist) * 0.4);
@@ -447,7 +459,7 @@ void main(){
           // real soil profile: dry crust, dark moist topsoil, ochre clay subsoil, pale parent material with grit. Wavy boundaries, so a pit wall shows strata.
           float sMixE = clamp(max(bare, fl < 1.5 ? smoothstep(0.03, 0.075, dep) : smoothstep(0.004, 0.02, dep)) + smoothstep(0.004, 0.025, mnd), 0., 1.);   // a rolling rut on grass stays grass (pressed); only a real hollow shows soil
           float dd = dep + (vn2(gp * 9. + 3.) - .5) * 0.03 + (vn2(gp * 2.) - .5) * 0.04;
-          vec3 sc = mix(vec3(0.150, 0.104, 0.068), vec3(0.052, 0.034, 0.022), smoothstep(0., 0.05, dd));
+          vec3 sc = mix(tg ? gbase * 0.9 : vec3(0.150, 0.104, 0.068), vec3(0.052, 0.034, 0.022), smoothstep(0., 0.05, dd));   // the dry crust is the region's own soil colour
           sc = mix(sc, vec3(0.205, 0.128, 0.066), smoothstep(0.13, 0.19, dd));
           sc = mix(sc, vec3(0.30, 0.235, 0.15), smoothstep(0.32, 0.4, dd));
           sc *= 0.88 + 0.24 * vn2(gp * 0.35 + 41.);                                                  // patchy: the soil is never one colour

@@ -3,6 +3,8 @@
 //   (moving the window only recomputes the cells that scrolled in, nearest 16 x 16 blocks first, a fixed number of cells per frame).
 //   The soil patch (tyre prints, pits) and the instanced grass sit on these heights, and the patch takes its colour from them, so the deformable lawn near the car
 //   is the same ground as the big terrain chunks around it.
+//   A block that scrolls in is first filled COARSELY at once (heights from a 5 x 5 grid, ground from a 4 x 4 grid: about a twentieth of the cost) and refined to the exact cells nearest-first inside a time
+//   budget, so however fast the car goes the window never shows what was in that slot 128 m ago (that was a rectangular pit / wall of stale heights at high speed).
 import { COVER } from './regions.js';
 
 export const WN = 256, WC = 0.5, WSIZE = WN * WC, BS = 16;
@@ -22,10 +24,12 @@ export class TerrainWindow {
     this.ci = 1 << 30; this.cj = 1 << 30;   // origin cell of the window
     this.ox = 0; this.oz = 0; this.size = WSIZE; this.on = false;
     this.queue = []; this.queued = new Set(); this.dirty = false; this.cl = null; this.cx = 0; this.cz = 0;
-    this.out = [0, 0, 0, 0, 0, 0]; this.stats = { cells: 0 };
+    this.out = [0, 0, 0, 0, 0, 0]; this.stats = { cells: 0, coarse: 0 };
+    this.fine = new Uint8Array((WN / BS) * (WN / BS)); this._hs = new Float32Array(25);
   }
+  _slot(gi, gj) { const n = WN / BS; return ((((gj / BS) % n) + n) % n) * n + ((((gi / BS) % n) + n) % n); }
   // everything is stale (a new frame of reference, new stamps / river carve)
-  reset() { this.ci = 1 << 30; this.cj = 1 << 30; this.queue.length = 0; this.queued.clear(); this.on = false; }
+  reset() { this.ci = 1 << 30; this.cj = 1 << 30; this.queue.length = 0; this.queued.clear(); this.on = false; this.fine.fill(0); }
   // the world is re-centred by (sx, sz) (multiples of the 128 m window, so every cell keeps its slot) and all heights move by dyB: nothing is recomputed, the ground stays where it is
   rebase(sx, sz, dyB) {
     if (this.ci === 1 << 30) return;
@@ -41,26 +45,32 @@ export class TerrainWindow {
   update(T, x, z, budget = 1400) {
     if (!T.frame) return;
     const ci = Math.floor(x / WC) - WN / 2, cj = Math.floor(z / WC) - WN / 2;
+    const full = budget >= 1e8, t0 = performance.now();
     if (Math.abs(ci - this.ci) >= 16 || Math.abs(cj - this.cj) >= 16) {
       const first = this.ci === 1 << 30, oi = this.ci, oj = this.cj;
       this.ci = ci - (ci % BS + BS) % BS; this.cj = cj - (cj % BS + BS) % BS;   // blocks stay aligned to a 16-cell grid
       this.ox = this.ci * WC; this.oz = this.cj * WC;
       this.cl = T.baseClimate(this.ox + WSIZE / 2, this.oz + WSIZE / 2);
-      this.queue.length = 0; this.queued.clear();
+      // blocks still waiting from before stay in the queue if they are still inside the window (they used to be dropped, and stayed stale for good); the others are gone
+      const old = this.queue.slice(); this.queue.length = 0; this.queued.clear();
+      for (let k = 0; k < old.length; k += 2) if (old[k] >= this.ci && old[k] < this.ci + WN && old[k + 1] >= this.cj && old[k + 1] < this.cj + WN) this._enqueue(old[k], old[k + 1]);
+      const fresh = [];
       for (let bj = 0; bj < WN / BS; bj++) for (let bi = 0; bi < WN / BS; bi++) {
         const gi = this.ci + bi * BS, gj = this.cj + bj * BS;
         if (!first && gi >= oi && gi < oi + WN && gj >= oj && gj < oj + WN) continue;     // this block was already in the old window
-        this._enqueue(gi, gj);
+        this._enqueue(gi, gj); fresh.push(gi, gj);
       }
+      if (!full) for (let k = 0; k < fresh.length; k += 2) this._coarse(T, fresh[k], fresh[k + 1]);   // never leave the slot's old (wrong) data showing
+      else for (let k = 0; k < fresh.length; k += 2) this.fine[this._slot(fresh[k], fresh[k + 1])] = 0;
     }
     this.cx = x; this.cz = z;
     if (this.queue.length) {
-      // nearest blocks first
+      // nearest blocks first, as many as fit in the time budget (at least a few every call)
       const q = this.queue, n = q.length / 2; const d = [];
       for (let k = 0; k < n; k++) d.push([Math.hypot((q[2 * k] + BS / 2) * WC - x, (q[2 * k + 1] + BS / 2) * WC - z), q[2 * k], q[2 * k + 1]]);
       d.sort((a, b) => a[0] - b[0]);
-      let used = 0, k = 0;
-      for (; k < d.length && (used < budget || !this.on && false); k++) { this._fill(T, d[k][1], d[k][2]); used += BS * BS; this.queued.delete(d[k][1] * 131072 + d[k][2]); }
+      const ms = full ? 1e9 : 3.2; let used = 0, k = 0;
+      for (; k < d.length && (full || used < 512 || performance.now() - t0 < ms); k++) { this._fill(T, d[k][1], d[k][2]); used += BS * BS; this.queued.delete(d[k][1] * 131072 + d[k][2]); }
       this.queue.length = 0; for (let m = k; m < d.length; m++) this.queue.push(d[m][1], d[m][2]);
       this.dirty = true;
     }
@@ -81,7 +91,30 @@ export class TerrainWindow {
       const code = out[5] > 0.5 ? (out[0] > 0.5 ? 255 : 254) : Math.round(out[4] / 0.25) * 50 + Math.min(49, Math.round(out[3] * 49));   // 254 = bare rock / scree, 255 = snow and ice (hard ground)
       G[o * 4] = Math.round(Math.sqrt(Math.min(1, out[0])) * 255); G[o * 4 + 1] = Math.round(Math.sqrt(Math.min(1, out[1])) * 255); G[o * 4 + 2] = Math.round(Math.sqrt(Math.min(1, out[2])) * 255); G[o * 4 + 3] = code;
     }
+    this.fine[this._slot(gi, gj)] = 1;
     this.stats.cells += BS * BS;
+  }
+  // a quick version of a block: heights bilinear from 5 x 5 samples (2 m apart), ground from 4 x 4 samples; replaced by the exact cells (_fill) as soon as there is time
+  _coarse(T, gi, gj) {
+    const H = this.H, G = this.G, out = this.out, cl = this.cl, E0 = T.E0, hs = this._hs, S = 4;
+    for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) hs[j * 5 + i] = T.h((gi + i * S) * WC, (gj + j * S) * WC);
+    for (let j = 0; j < BS; j++) for (let i = 0; i < BS; i++) {
+      const u = (i + 0.5) / S, v = (j + 0.5) / S, i0 = Math.min(3, Math.floor(u)), j0 = Math.min(3, Math.floor(v)), fu = u - i0, fv = v - j0;
+      const y = (hs[j0 * 5 + i0] * (1 - fu) + hs[j0 * 5 + i0 + 1] * fu) * (1 - fv) + (hs[(j0 + 1) * 5 + i0] * (1 - fu) + hs[(j0 + 1) * 5 + i0 + 1] * fu) * fv;
+      const wi = (((gi + i) % WN) + WN) % WN, wj = (((gj + j) % WN) + WN) % WN, o = wj * WN + wi;
+      H[o] = y;
+    }
+    for (let gj4 = 0; gj4 < S; gj4++) for (let gi4 = 0; gi4 < S; gi4++) {
+      const cx = gi + gi4 * S + 2, cz = gj + gj4 * S + 2, x = cx * WC, z = cz * WC, y = H[((((cz) % WN) + WN) % WN) * WN + ((cx % WN) + WN) % WN];
+      T.groundAt(x, z, y + E0, T.slopeNy(x, z), cl, out);
+      const code = out[5] > 0.5 ? (out[0] > 0.5 ? 255 : 254) : Math.round(out[4] / 0.25) * 50 + Math.min(49, Math.round(out[3] * 49));
+      const r = Math.round(Math.sqrt(Math.min(1, out[0])) * 255), g = Math.round(Math.sqrt(Math.min(1, out[1])) * 255), b = Math.round(Math.sqrt(Math.min(1, out[2])) * 255);
+      for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+        const wi = ((gi + gi4 * S + i) % WN + WN) % WN, wj = ((gj + gj4 * S + j) % WN + WN) % WN, o = (wj * WN + wi) * 4;
+        G[o] = r; G[o + 1] = g; G[o + 2] = b; G[o + 3] = code;
+      }
+    }
+    this.fine[this._slot(gi, gj)] = 0; this.stats.coarse++;
   }
   _upload() {
     const gl = this.gl; this.dirty = false;

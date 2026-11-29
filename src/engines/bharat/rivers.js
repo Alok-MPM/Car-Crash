@@ -250,12 +250,12 @@ export class Rivers {
       const r = tt[q], s = bs[r], t = bt[r]; bs[r] = -1;
       const rv = this.rivers[r], d = Math.sqrt(bd[r]);
       if (d > rv.R) continue;
-      const x0 = SX0[s], z0 = SZ0[s], dx = SX1[s] - x0, dz = SZ1[s] - z0, side = dx * (z - z0) - dz * (x - x0) >= 0 ? 1 : -1;
-      const W = rv.W, hw = rv.hw, ph = rv.ph, chain = S.CUM[s] + t * S.LN[s];
-      const off = 0.2 * hw * Math.sin(chain / (9 * W + 300) * 6.2832 + ph);                       // the deepest line wanders from bank to bank
-      let a = Math.abs(side * d - off) / hw;
+      const W = rv.W, hw = rv.hw, ph = rv.ph;
+      // The channel depends ONLY on the distance to the river line (continuous everywhere, whichever segment is nearest): no side / chainage terms, because those jump where two segments meet
+      // (the inside of a bend, a long straight segment) and cut vertical walls into the ground. The deepest line still wanders from bank to bank, through a smooth low-frequency noise.
+      let a = (d - 0.22 * hw * vnoise(X / (W * 3 + 150) + ph, Zc / (W * 3 + 150) + 2.7)) / hw;
       a += 0.07 * vnoise(X / (W * 0.5 + 6) + ph, Zc / (W * 0.5 + 6));                              // ragged banks
-      const bed = a < 0.6 ? 1 : 1 - sstep(0.6, 1.1, a);
+      const bed = 1 - sstep(0.4, 1.1, a);                                                          // a smooth cross-section: the bed in the middle, sloping banks (never a wall)
       const k = 1 - sstep(0.95, 1.45, a);
       if (k <= 0) continue;
       let depth = 0, dr = 0;

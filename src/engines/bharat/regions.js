@@ -1,6 +1,7 @@
 // REGIONS: what the ground is made of and what grows on it, anywhere in Bharat.
-//  The soil colours are EdgeSoil's own (Gemini's soil profiles): dry loam, garden soil, tilled soil, wet mud. They are never painted over: grass is a cover of blades that grows OUT of the soil,
-//  so the ground colour of a grassy place is the soil mixed with the grass by how thick the grass is, and the soil shows between the blades; bare ground is plain soil in its own colour.
+//  The soil colours are EdgeSoil's own (Gemini's soil profiles): dry loam, garden soil, tilled soil, wet mud. They are NEVER painted over: the ground colour returned here is always the soil's own colour
+//  (rock and snow excepted). Grass and crops are blades (instanced geometry) that grow OUT of that soil, in their own green; what is growing is told only by the cover code. The only green on the ground
+//  itself is the far-away average (the ground shader mixes the blade area in with distance, because beyond about 20 m there are no blades to draw): never near the camera.
 //    arid   Thar, Kutch, Ladakh-Spiti, the Deccan rain-shadow -> dry cracked loam, bare or thorny scrub
 //    alluvial  Indo-Gangetic plain -> garden / tilled loam, the farmland (small fields: ploughed, young crop, ripe crop / stubble, fallow, with grass bunds between them)
 //    humid  Assam, Bengal, Konkan, Kerala, the Terai -> wetter, darker soil, thick ground cover
@@ -28,9 +29,8 @@ export const COVER = { BARE: 0, GRASS: 0.25, PLOUGHED: 0.5, CROP: 0.75, RIPE: 1 
 // EdgeSoil's soil colours (linear): dry loam sRGB (158,123,86), garden soil (124,92,62), tilled soil (102,71,47), wet mud
 export const SOIL = { dry: [0.342, 0.198, 0.093], garden: [0.202, 0.107, 0.048], tilled: [0.133, 0.063, 0.028], mud: [0.062, 0.042, 0.024] };
 const LATERITE = [0.30, 0.115, 0.055], TALC = [0.07, 0.06, 0.05], PALE = [0.30, 0.25, 0.18];
-// grass in its life stages (EdgeSoil's lifecycle: young -> mature -> ageing -> dry), linear
-const G_YOUNG = [0.085, 0.21, 0.045], G_MATURE = [0.1, 0.19, 0.05], G_AGEING = [0.21, 0.2, 0.07], G_DRY = [0.34, 0.28, 0.12], LITTER = [0.07, 0.075, 0.035];
-const CROPG = [0.1, 0.19, 0.055], STRAW = [0.3, 0.23, 0.095], STUBBLE = [0.24, 0.18, 0.085];
+// dead leaf litter of a forest floor (brown, linear). Grass and crop colours are not here: they belong to the blades (grass shader) and the far-away average (ground shader).
+const LITTER = [0.07, 0.065, 0.04];
 
 export class Regions {
   constructor() { this.season = 0; this._f = [0, 0, 0, 0]; }
@@ -84,33 +84,31 @@ export class Regions {
     const cultivable = ny > 0.985 && e < 800 && A < 0.78 && tal < 0.55;       // flat low ground that is not desert or a clay pan: the farmland
     const f = (nf + 1) * 0.5;
     let cover = COVER.GRASS, g;
-    // grass: a thick or thin cover of blades over the soil, young / mature / ageing / dry with the season and the region
-    const age = clamp(0.3 + 0.5 * A + 0.25 * nA - 0.15 * m, 0, 1);
-    const grassC = age < 0.5 ? mixc(G_YOUNG, G_MATURE, age * 2) : age < 0.8 ? mixc(G_MATURE, G_AGEING, (age - 0.5) / 0.3) : mixc(G_AGEING, G_DRY, (age - 0.8) / 0.2);
-    const dens = clamp(0.45 + 0.7 * (m - 0.3) - 0.9 * Math.max(0, A - 0.35) + 0.12 * n1, 0.08, 0.78);      // never a solid green sheet: the soil shows between the blades
-    g = mixc(soil, grassC, dens);
-    if (A > 0.7) { cover = COVER.BARE; g = soil; }                          // desert: bare cracked loam
-    else if (A > 0.5) { const sc = sstep(0.5, 0.7, A); cover = sc > 0.5 ? COVER.BARE : COVER.GRASS; g = mixc(mixc(soil, [0.22, 0.19, 0.08], 0.5 * (1 - sc)), soil, sc); }   // scrub fading to bare
+    // grass: blades over the soil (drawn as geometry; the ground colour stays the soil). Aridity thins it and thorny scrub fades into bare ground.
+    if (A > 0.7) cover = COVER.BARE;                                        // desert: bare cracked loam
+    else if (A > 0.5) cover = sstep(0.5, 0.7, A) > 0.5 ? COVER.BARE : COVER.GRASS;
+    const g0 = soil;
+    g = g0;
     if (cultivable) {
-      // small fields (60 x 40 m): ploughed, young crop, ripe crop / stubble, fallow; grass bunds between them
+      // small fields (60 x 40 m): ploughed, young crop, ripe crop / stubble, fallow; grass bunds between them. Only the cover code and the soil tone differ: the crop itself is blades.
       const fd = this._field(gx, gy), amp = 1 - sstep(10, 22, res);
       const k = fd[0] * 0.6 + fd[2] * 0.4, mm = clamp(m + (fd[1] - 0.5) * 0.14, 0.04, 0.9);
-      const tilledS = mixc(soil, SOIL.tilled, 0.55 + 0.25 * fd[1]);
-      let c, cv;
-      if (k < 0.27) { cv = COVER.PLOUGHED; c = tilledS; }
-      else if (k < 0.54) { cv = COVER.CROP; c = mixc(tilledS, CROPG, 0.55); }
-      else if (k < 0.74) { cv = COVER.RIPE; c = mixc(tilledS, fd[1] < 0.45 ? STUBBLE : STRAW, 0.6); }
-      else { cv = COVER.GRASS; c = mixc(soil, grassC, clamp(dens + 0.08, 0.3, 0.72)); }
+      const tilledS = mixc(soil, SOIL.tilled, 0.4 + 0.25 * fd[1]);
+      let c = tilledS, cv;
+      if (k < 0.27) cv = COVER.PLOUGHED;
+      else if (k < 0.54) cv = COVER.CROP;
+      else if (k < 0.74) cv = COVER.RIPE;
+      else { cv = COVER.GRASS; c = soil; }
       const bund = (1 - sstep(1, 3, res)) * (1 - sstep(0.03, 0.09, fd[3]));     // bunds are thinner than a far vertex spacing: only where the ground is sampled finely
-      if (bund > 0.01) { c = mixc(c, mixc(soil, grassC, 0.7), bund); if (bund > 0.5) cv = COVER.GRASS; }
-      const avg = mixc(mixc(soil, CROPG, 0.3), STRAW, 0.16);
-      c = mixc(c, avg, 0.22);                                                   // fields differ, but not like painted tiles
-      g = amp < 1 ? mixc(avg, c, amp) : c; cover = amp > 0.35 ? cv : COVER.GRASS; m = mm;
+      if (bund > 0.01) { c = soil; if (bund > 0.5) cv = COVER.GRASS; }
+      const avg = mixc(soil, SOIL.tilled, 0.3);
+      c = mixc(c, avg, 0.3);                                                    // fields differ a little in tone, not like painted tiles
+      g = amp < 1 ? mixc(avg, c, amp) : c; cover = amp > 0.35 ? cv : COVER.CROP; m = mm;   // far chunks: the average of a farmland is a crop (the shader mixes the green in with distance)
     } else if (e > 180 && ny > 0.8 && A < 0.5) {
-      cover = COVER.GRASS; g = mixc(g, mixc(LITTER, soil, 0.25), sstep(180, 520, e) * 0.7);          // forest floor: leaf litter over the soil
+      cover = COVER.GRASS; g = mixc(g, mixc(LITTER, soil, 0.25), sstep(180, 520, e) * 0.7);          // forest floor: leaf litter (brown) over the soil
     }
     // forest belts and meadow with height (the trees themselves come with the forest layer)
-    if (A < 0.6) { g = mixc(g, mixc(LITTER, soil, 0.2), sstep(1500, 2000, e) * (1 - sstep(3000, 3400, e)) * 0.8); g = mixc(g, mixc(G_AGEING, soil, 0.25), sstep(2900, 3300, e)); }
+    if (A < 0.6) g = mixc(g, mixc(LITTER, soil, 0.2), sstep(1500, 2000, e) * (1 - sstep(3000, 3400, e)) * 0.8);
     // bare rock / scree / snow
     const rockC = mixc([0.2, 0.19, 0.18], [0.26, 0.23, 0.2], (n2 + 1) * 0.5);
     const rockK = Math.max(sstep(4200, 4900, e), steep * 0.95);

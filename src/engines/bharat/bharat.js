@@ -20,7 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 export class Bharat {
-  // api (provided by the game): keepBodies() -> Set of bodies that travel with the player, setLegacy(on), shift(sx, dy, sz), clearTransients(), place(x, y, z, yaw), busy(text|null), toast(a, b), pos() -> [x, y, z]
+  // api (provided by the game): keepBodies() -> Set of bodies that travel with the player, setLegacy(on), shift(sx, dy, sz), lift(dy), clearTransients(), place(x, y, z, yaw), busy(text|null), toast(a, b), pos() -> [x, y, z]
   constructor({ r, world, fx, soil, api }) {
     this.r = r; this.world = world; this.fx = fx; this.soil = soil; this.api = api;
     this.dem = new Dem({ zoom: 12 });
@@ -38,7 +38,8 @@ export class Bharat {
     if (!this.on) return;
     const T = this.T, p = this.api.pos();
     T.invalidate(); this.tw.reset(); this.tw.update(T, p[0], p[2], 1e9); T.update(p[0], p[2], 400);
-    const gy = T.h(p[0], p[2]); if (p[1] < gy + 0.3) this.api.shift(0, gy + 0.6 - p[1], 0);
+    // the real river routes changed the ground under the car: if it now sits inside the ground, lift the BODY (never the render world: that moves the picture away from the physics)
+    const gy = T.h(p[0], p[2]); if (p[1] < gy + 0.3) this.api.lift(gy + 0.6 - p[1]);
   }
   get Z() { return this.dem.zoom; }
   _pix(lat, lon) { const t = toTile(lat, lon, this.Z); return [t[0] * 256, t[1] * 256]; }

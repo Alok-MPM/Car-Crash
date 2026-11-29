@@ -623,7 +623,7 @@ function updateHud(dt) {
   hudT = 0.05;
   drawGauge();
   const hp = player.health;
-  fpsEl.textContent = Math.round(1000 / Math.max(fpsAvg, 1)) + ' FPS · phys ' + PF.ph.toFixed(1) + ' upd ' + PF.up.toFixed(1) + ' fx ' + PF.fx.toFixed(1) + ' draw ' + PF.dr.toFixed(1) + ' gl ' + PF.rn.toFixed(1) + ' ms · ' + r.stats.draws + '+' + r.stats.sdraws + 'd ' + Math.round(r.stats.tris / 1000) + 'kt · bodies ' + awakeCount() + ' awake / ' + world.dyn.length + ' loose / ' + world.bodies.length + ' all · ct ' + world.nc + ' · res ' + r.dprScale.toFixed(2) + (scene && scene.land && scene.land.treeField ? ' · leaf-trees ' + scene.land.treeField.nDet : '');
+  fpsEl.textContent = Math.round(1000 / Math.max(fpsAvg, 1)) + ' FPS · phys ' + PF.ph.toFixed(1) + ' upd ' + PF.up.toFixed(1) + ' fx ' + PF.fx.toFixed(1) + ' draw ' + PF.dr.toFixed(1) + ' gl ' + PF.rn.toFixed(1) + ' ms · ' + r.stats.draws + '+' + r.stats.sdraws + 'd ' + Math.round(r.stats.tris / 1000) + 'kt · bodies ' + awakeCount() + ' awake / ' + world.dyn.length + ' loose / ' + world.bodies.length + ' all · ct ' + world.nc + ' · res ' + r.dprScale.toFixed(2) + (scene && scene.land && scene.land.treeField ? ' · leaf-trees ' + scene.land.treeField.nDet : '') + (bharat && bharat.on ? ' · ground wait ' + (bharat.tw.queue.length >> 1) + ' blk' : '');
   $('hpfill').style.width = (hp * 100).toFixed(0) + '%';
   $('hpfill').style.background = hp > 0.6 ? '#dfe3e8' : hp > 0.3 ? '#f5c400' : '#e5484d';
   $('cost').innerHTML = '$' + Math.round(player.cost).toLocaleString() + (propDmg > 500 ? '<small style="display:block;font-size:12px;font-weight:600;color:var(--muted)">property $' + Math.round(propDmg).toLocaleString() + '</small>' : '');
@@ -1022,6 +1022,7 @@ async function boot() {
         fx.shift(sx, dy, sz); r.shiftWorld(sx, dy, sz); tvPos = null; lastBlast = null; debrisPts = [];
         camPos = [camPos[0] - sx, camPos[1] + dy, camPos[2] - sz]; camLook = [camLook[0] - sx, camLook[1] + dy, camLook[2] - sz];
       },
+      lift: (dy) => { if (!player) return; const b = player.body; b.setPose([b.pos[0], b.pos[1] + dy, b.pos[2]], b.q); },     // the car (only) goes up by dy
       clearTransients: () => {
         for (const d of ctx.debris) world.remove(d.body); ctx.debris.length = 0;
         for (const c of cars.slice()) if (c !== player) { cars.splice(cars.indexOf(c), 1); c.dispose(); }
