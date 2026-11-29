@@ -12,7 +12,7 @@ import { BIHAR_BBOX } from './bihardata.js';
 import { inBihar } from './rivers.js';
 
 export const HOME = { lat: 26.1209, lon: 85.3647, name: 'Muzaffarpur', E0: 54 };
-export const LEGACY = false;                         // the old hand-built proving ground + city is hidden: the game is only the real land (state by state, Bihar first)
+export const LEGACY = true;                          // the old hand-built proving ground + city is back (home: Muzaffarpur) so anyone can play there; the real Bihar land is all round it
 export const PLATEAU = [-700, -6300, 4100, 500];     // x0, z0, x1, z1 of the flat platform under the legacy world (home frame)
 const STAMP = { x0: PLATEAU[0], z0: PLATEAU[1], x1: PLATEAU[2], z1: PLATEAU[3], y: 0, blend: 300 };
 const REB = 7000, SNAP = 4096;                         // re-centre when the player is 7 km from the origin; shift by a multiple of the biggest chunk

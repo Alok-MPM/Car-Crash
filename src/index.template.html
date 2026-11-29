@@ -50,6 +50,7 @@ button:active{transform:scale(.97)}
 .touch #hint{display:none}
 #touch .ctl{position:absolute;pointer-events:auto;border:1px solid var(--line);background:rgba(14,18,24,.55);border-radius:22px;display:flex;align-items:center;justify-content:center;font-weight:800;letter-spacing:.06em;color:var(--text);backdrop-filter:blur(6px);touch-action:none}
 #touch .ctl.on{background:rgba(245,196,0,.4);border-color:var(--accent)}
+#touch .ctl svg{display:none}
 #steerPad{left:calc(14px + var(--sal));bottom:calc(14px + var(--sab));width:min(270px,38vw);height:96px;border-radius:48px}
 #steerKnob{position:absolute;top:8px;width:80px;height:80px;border-radius:40px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.4);left:calc(50% - 40px);pointer-events:none}
 #steerPad .lab{position:absolute;top:50%;transform:translateY(-50%);font-size:20px;opacity:.55;pointer-events:none}
@@ -223,6 +224,55 @@ body:has(#menu:not(.hidden)) #hud,body:has(#menu:not(.hidden)) #fps,body:has(#la
 #labActs button{flex:1;font-family:var(--disp);font-weight:800;font-size:16px;letter-spacing:.08em;text-transform:uppercase;padding:9px 4px;border-radius:3px}
 #labActs .pri{background:var(--accent);color:#14110a;border-color:var(--accent)}
 #labActs .danger{color:#ff8f93}
+
+/* ---------- PHONE (landscape, short screens): everything compact, nothing on top of anything else ---------- */
+body:has(#menu:not(.hidden)) #touch{display:none!important}
+@media (max-height:560px){
+  #dmg{display:none!important}
+  #stats,#spd,#hint{display:none!important}
+  /* the speedometer sits top left (where the damage panel was) */
+  #gaugeWrap{left:calc(8px + var(--sal))!important;right:auto!important;top:calc(6px + var(--sat))!important;bottom:auto!important;transform:none!important;width:min(150px,22vw)!important}
+  #topbtns{top:calc(5px + var(--sat));right:calc(8px + var(--sar));gap:3px;max-width:56vw}
+  #topbtns button,.touch #topbtns button{padding:3px 6px;font-size:9px;letter-spacing:.04em;border-radius:5px;line-height:1.25}
+  #fps{left:calc(8px + var(--sal))!important;transform:none!important;top:calc(124px + var(--sat))!important;bottom:auto!important;font-size:8px!important;padding:1px 6px!important;opacity:.55;max-width:34vw;line-height:1.25}
+  #bhHud{left:calc(8px + var(--sal))!important;transform:none!important;top:calc(104px + var(--sat))!important;bottom:auto!important;height:auto!important;font-size:9px!important;padding:2px 8px!important;max-width:34vw!important}
+  #toast{top:calc(14% + var(--sat));font-size:clamp(14px,3.2vw,24px)!important}
+  /* controls: steering bottom left, pedals bottom right; horn and handbrake (icons) stacked above the gas pedal, reverse beside the brake */
+  #steerPad{width:min(230px,32vw);height:62px;border-radius:32px;left:calc(8px + var(--sal));bottom:calc(8px + var(--sab))}
+  #steerKnob{width:46px;height:46px;border-radius:23px;top:7px;left:calc(50% - 23px)}
+  #gas{width:64px;height:128px;right:calc(8px + var(--sar));bottom:calc(8px + var(--sab));padding-top:8px}
+  #brk{width:64px;height:128px;right:calc(78px + var(--sar));bottom:calc(8px + var(--sab));padding-top:8px}
+  #touch .ctl{border-radius:14px;font-size:11px;letter-spacing:.08em}
+  #touch .lab2{font-size:12px}.ped small{font-size:13px!important}
+  #touch #hbk,#touch #hornT{width:38px;height:38px;border-radius:12px;right:calc(21px + var(--sar))}
+  #touch #hornT{bottom:calc(142px + var(--sab))}
+  #touch #hbk{bottom:calc(184px + var(--sab))}
+  #touch #hbk svg,#touch #hornT svg{display:block;width:24px;height:24px}
+  #touch #hbk .tx,#touch #hornT .tx{display:none}
+  #revT{width:42px;height:42px;right:calc(150px + var(--sar));bottom:calc(8px + var(--sab));font-size:17px}
+  #bag{bottom:calc(76px + var(--sab));font-size:11px;padding:5px 10px}
+  /* garage / showroom */
+  .brand{font-size:18px}.brand i{height:20px;width:6px}.brand small{font-size:9px}
+  .iconBtn{width:34px;height:34px;font-size:17px}
+  #shTop{padding-top:calc(6px + var(--sat))}
+  #carInfo{top:calc(46px + var(--sat));max-width:58vw}
+  .maker{font-size:10px;padding:3px 9px 3px 7px}
+  .carName{font-size:clamp(26px,5.2vw,40px);margin:3px 0 1px}
+  .tagline{font-size:10px;margin-bottom:5px}
+  .statRow{gap:4px}.stat{min-width:60px;padding:3px 8px}.stat small{font-size:8px}.stat b{font-size:16px}.stat b em{font-size:9px}
+  .arrow{width:44px;height:70px;font-size:42px}
+  #dots{bottom:calc(52px + var(--sab))}#dots i{width:14px;height:3px}
+  #swatches{bottom:calc(56px + var(--sab));gap:5px;max-width:46vw}.sw{width:22px;height:22px}
+  #navBar{height:calc(46px + var(--sab))}
+  .navBtn{font-size:13px;gap:6px;letter-spacing:.1em}.navBtn svg{width:18px;height:18px}
+  #go{font-size:26px;flex:0 0 min(200px,28vw);clip-path:polygon(22px 0,100% 0,100% 100%,0 100%);padding-left:14px}
+  #invSheet{inset:calc(44px + var(--sat)) 10px calc(54px + var(--sab)) 10px;padding:10px 12px}
+  #setSheet{top:calc(44px + var(--sat));right:10px;bottom:calc(54px + var(--sab));padding:10px 12px}
+  .sheet h3{font-size:20px;margin-bottom:8px}.sheet .x{width:32px;height:32px}
+  #carList{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+  .carBtn{padding:7px 9px 7px 11px}.carBtn b{font-size:18px}.carBtn .nums{font-size:12px;gap:8px}.carBtn .pr{font-size:14px;margin-top:4px}
+}
+@media (max-height:560px) and (max-width:700px){#topbtns{max-width:50vw}}
 </style>
 </head>
 <body>
@@ -250,9 +300,9 @@ body:has(#menu:not(.hidden)) #hud,body:has(#menu:not(.hidden)) #fps,body:has(#la
   <div id="steerPad" class="ctl"><span class="lab" style="left:16px">◀</span><span class="lab" style="right:16px">▶</span><div id="steerKnob"></div></div>
   <div id="brk" class="ctl ped"><div class="fill"></div><div class="lab2">BRAKE<small>0%</small></div></div>
   <div id="gas" class="ctl ped"><div class="fill"></div><div class="lab2">GAS<small>0%</small></div></div>
-  <div id="hbk" class="ctl">HANDBRAKE</div>
+  <div id="hbk" class="ctl" aria-label="Handbrake"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><text x="12" y="14.9" font-size="8" font-weight="800" text-anchor="middle" fill="currentColor" font-family="system-ui,sans-serif">P</text><path d="M6.4 6.2a8.4 8.4 0 0 0 0 11.6M17.6 6.2a8.4 8.4 0 0 1 0 11.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="tx">HANDBRAKE</span></div>
   <div id="revT" class="ctl">D</div>
-  <div id="hornT" class="ctl">HORN</div>
+  <div id="hornT" class="ctl" aria-label="Horn"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3l5 4v-13l-5 4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="tx">HORN</span></div>
 </div>
 <div id="menu">
   <div id="shTop">

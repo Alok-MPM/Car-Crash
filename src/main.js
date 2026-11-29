@@ -325,11 +325,11 @@ function bindTouch() {
     const rc = pad.getBoundingClientRect();
     const x = clamp(((e.clientX - rc.left) / rc.width) * 2 - 1, -1, 1);
     touchSteer = Math.sign(x) * Math.pow(Math.abs(x), 1.15);
-    knob.style.left = `calc(${50 + x * 36}% - 40px)`;
+    knob.style.left = `calc(${50 + x * 36}% - ${knob.offsetWidth / 2}px)`;
   };
   pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture(e.pointerId); pad.classList.add('on'); setS(e); e.preventDefault(); });
   pad.addEventListener('pointermove', (e) => { if (pad.hasPointerCapture(e.pointerId)) setS(e); });
-  const rel = () => { pad.classList.remove('on'); touchSteer = 0; knob.style.left = 'calc(50% - 40px)'; };
+  const rel = () => { pad.classList.remove('on'); touchSteer = 0; knob.style.left = `calc(50% - ${knob.offsetWidth / 2}px)`; };
   pad.addEventListener('pointerup', rel); pad.addEventListener('pointercancel', rel);
 }
 bindTouch();
@@ -708,7 +708,10 @@ $('nLab').onclick = () => { if (window.openLab) window.openLab(); };
 $('perfLab').onclick = () => { openSheet(null); perfLab.start(); };
 addEventListener('keydown', (e) => { if (!menuOpen) return; if (e.code === 'ArrowLeft') stepCar(-1); else if (e.code === 'ArrowRight') stepCar(1); else if (e.code === 'Enter') $('go').click(); });
 function toggleMenu() { menuOpen = !menuOpen; $('menu').classList.toggle('hidden', !menuOpen); if (menuOpen) { orbitYaw = camYaw + Math.PI + 0.5; openSheet(null); } }
-$('go').onclick = () => { sfx.start(); sfx.mute(!S.sound); menuOpen = false; $('menu').classList.add('hidden'); };
+$('go').onclick = () => {
+  sfx.start(); sfx.mute(!S.sound); menuOpen = false; $('menu').classList.add('hidden');
+  if (isTouch) { try { const el = document.documentElement; if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen({ navigationUI: 'hide' }).then(() => { try { screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {}); } catch (e) { /* not allowed here */ } }).catch(() => {}); } catch (e) { /* fullscreen not available */ } }   // a phone gets the whole screen (and landscape) once the player taps PLAY
+};
 // HUD buttons fire on pointerdown (not click): a click is dropped while another finger is on the pedals / steering, pointerdown is not
 const tap = (id, fn) => { const el = $(id); el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); el.classList.add('on'); fn(); }); const off = () => el.classList.remove('on'); el.addEventListener('pointerup', off); el.addEventListener('pointercancel', off); el.addEventListener('pointerleave', off); el.addEventListener('click', (e) => e.preventDefault()); };
 {
