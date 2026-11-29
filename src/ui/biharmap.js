@@ -9,7 +9,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 // hypsometric tint (m -> rgb 0..255): lowland green, plains pale green-yellow, foothills tan, mountains brown, high rock grey
 const RAMP = [[-20, 78, 118, 74], [20, 92, 138, 80], [60, 128, 160, 90], [110, 160, 172, 100], [220, 190, 176, 108], [450, 186, 150, 98], [900, 160, 124, 88], [1600, 140, 112, 88], [3000, 150, 135, 122], [5000, 220, 220, 224]];
-function tint(e, out) {
+export function tint(e, out) {
   let i = 0; while (i < RAMP.length - 2 && e > RAMP[i + 1][0]) i++;
   const a = RAMP[i], b = RAMP[i + 1], t = clamp((e - a[0]) / (b[0] - a[0]), 0, 1);
   out[0] = a[1] + (b[1] - a[1]) * t; out[1] = a[2] + (b[2] - a[2]) * t; out[2] = a[3] + (b[3] - a[3]) * t;

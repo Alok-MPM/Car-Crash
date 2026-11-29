@@ -3,6 +3,7 @@
 //   The panel is an inspection tool for the builder; the game itself has no teleport (the player drives).
 import { KNOWN, PLACES, HOME, LEGACY, inBihar } from '../engines/bharat/bharat.js';
 import { BiharMap } from './biharmap.js';
+import { initMiniMap } from './minimap.js';
 
 const CSS = `
 #bhHud{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(46px + var(--sab,0px));z-index:6;pointer-events:none;display:none;padding:5px 12px;background:rgba(10,11,13,.66);border:1px solid rgba(255,255,255,.1);border-radius:20px;font:600 12.5px/1.25 system-ui,sans-serif;letter-spacing:.02em;color:#eceef1;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis}
@@ -29,7 +30,7 @@ const CSS = `
 
 const fmtLL = (lat, lon) => Math.abs(lat).toFixed(4) + '°' + (lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(lon).toFixed(4) + '°' + (lon >= 0 ? 'E' : 'W');
 
-export function initBharatUI({ bharat, getPlayer, toast, $, inMenu }) {
+export function initBharatUI({ bharat, getPlayer, getView, toast, $, inMenu }) {
   const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
   const hud = document.createElement('div'); hud.id = 'bhHud'; document.body.appendChild(hud);
   const btn = document.createElement('button'); btn.id = 'bBharat'; btn.textContent = 'Bharat';
@@ -91,7 +92,9 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
   btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); open ? close() : show(); });
   btn.addEventListener('click', (e) => e.stopPropagation());
 
+  const mini = getView ? initMiniMap({ bharat, getView, hud: $('hud'), openMap: () => { open ? close() : show(); } }) : null;
   function tick(dt) {
+    if (mini) mini.tick(dt);
     t -= dt; if (t > 0) return; t = 0.2;
     const p = getPlayer(); if (!p) return;
     const b = p.body.pos, g = bharat.geo(b[0], b[1], b[2]);
@@ -100,7 +103,7 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
       const km = bharat.odo / 1000;
       hud.style.display = 'block';
       const rn = bharat.riverNow, rtxt = rn ? (rn.inChannel ? ` <i>·</i> <b>${rn.name}${rn.hi ? ' ' + rn.hi : ''}</b> channel, bed ${rn.depth.toFixed(1)} m below the water level` : ` <i>·</i> by the ${rn.name}`) : '';
-      hud.innerHTML = `<b>${fmtLL(g.lat, g.lon)}</b> <i>·</i> ${g.alt.toFixed(0)} m <i>·</i> ${bharat.surface || ''}${rtxt} <i>·</i> ${km < 10 ? km.toFixed(2) : km.toFixed(1)} km driven`;
+      const nr = mini && mini.near(); hud.innerHTML = `<b>${fmtLL(g.lat, g.lon)}</b> <i>·</i> ${g.alt.toFixed(0)} m${nr ? ' <i>·</i> ' + nr : ''} <i>·</i> ${bharat.surface || ''}${rtxt} <i>·</i> ${km < 10 ? km.toFixed(2) : km.toFixed(1)} km driven`;
     } else hud.style.display = 'none';
     if (open) {
       const n = sh.querySelector('#bhNow'); if (n) n.textContent = fmtLL(g.lat, g.lon) + '   height ' + g.alt.toFixed(0) + ' m';

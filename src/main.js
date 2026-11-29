@@ -1037,7 +1037,7 @@ async function boot() {
     },
   });
   await bharat.init(9000);
-  bhUI = initBharatUI({ bharat, getPlayer: () => player, toast, $, inMenu: () => menuOpen });
+  bhUI = initBharatUI({ bharat, getPlayer: () => player, getView: () => { if (!player) return null; if (person.active && person.body) { const y = person.yaw; return { pos: person.body.pos, hdg: Math.atan2(Math.sin(y), -Math.cos(y)) }; } const R = player.body.R; return { pos: player.body.pos, hdg: Math.atan2(-R[6], R[8]) }; }, toast, $, inMenu: () => menuOpen });
   $('loading').style.display = 'none';
   requestAnimationFrame((t) => { last = t / 1000; frame(t); });
   window.__game = { get bharat() { return bharat; }, setLod2, perfLab, watch: watchBuildings, life, get lab() { return lab; }, person, toggleWalk, orbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; orbitDist = d; }, hold: (v) => { dragging = v; }, get player() { return player; }, cars, world, ctx, fx, scene, r, S, blast, spawnNPC, camPos: () => camPos };
