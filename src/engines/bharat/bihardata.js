@@ -39,3 +39,46 @@ export const BAKED = {
   chandan: { q: 2, lines: [[[24.7,86.75],[24.82,86.88],[24.95,86.93],[25.1,86.96],[25.22,87.0],[25.26,87.02]]] },
   karmanasa: { q: 2, lines: [[[24.55,83.4],[24.75,83.55],[25.0,83.6],[25.25,83.72],[25.47,83.83],[25.52,83.88]]] },
 };
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// REACHES: how each river's width and depth change along its course (the carve in rivers.js follows these, so a river is no longer one number from end to end).
+//   Each anchor is [axis, value, W, D]: where the river crosses that latitude ('lat') or longitude ('lon'), its active channel (water + bars, dry-season) is W metres wide and its deepest pool
+//   is D metres below the dry-season water surface. Between anchors the values are blended smoothly (width geometrically).
+//   Basis, in the order the numbers were fixed:
+//   1. discharge grows down the river as the tributaries join (mean annual, m3/s): Ganga about 5,500 at Buxar -> +Ghaghara 2,990 (Revelganj) -> +Son 1,008 (Maner) -> +Gandak 1,654 (Hajipur)
+//      -> +Kosi 2,166 (Kursela) = about 14,000 (Farakka measured 12,000-16,600 depending on the years) (GRDC, CWC, Dhar & Nandargi 2002);
+//   2. widths from real structures: Koilwar bridge 1.44-1.61 km spans the Son bank to bank; Indrapuri barrage 1.41 km; Gandhi Setu 5.58 km spans the Ganga FLOOD plain at Patna (the low-water
+//      channel is much narrower); the CWC Kosi morphology report gives the active Kosi channel 1.3 km at the barrage, 6.2 km at the Mahasetu, 7.3 km at Baluaha Ghat, 0.6 km at Kursela;
+//      Bagmati 132 m where it meets the Kosi (CWC, 2016); Kosi threads 30-1000 m wide and 0.7-5.4 m deep (Sinha et al. 2015, ADCP);
+//   3. depths: nobody has surveyed the pools. IWAI keeps only 2.0-3.0 m of least depth on the Ganga's lean-season fairway (the shoals), so the pools are several times that;
+//      the D values are estimates for the pools, with shoals at about a quarter of D. 'estimated' rivers have no measured width at all: their numbers follow their discharge only.
+//   bar = how high (m) the sand bars (chars / diaras) stand above the dry-season water level in the wide sand-bed rivers.
+export const REACHES = {
+  ganga: { bar: 1.3, basis: 'anchored', reach: [['lon', 83.98, 1200, 7], ['lon', 84.66, 1500, 8], ['lon', 84.86, 1700, 9], ['lon', 85.21, 1900, 11], ['lon', 85.93, 2000, 12], ['lon', 86.47, 1700, 11], ['lon', 87.02, 2300, 10], ['lon', 87.3, 2800, 11]],
+    facts: 'Mean flow about 5,500 m3/s at Buxar, 11,000 at Patna, about 14,000 below the Kosi. Gandhi Setu is 5.58 km long (it spans the flood plain), Rajendra Setu about 2 km, Vikramshila Setu 4.7 km. IWAI keeps only 2.0-3.0 m least depth on the lean-season fairway, the pools are deeper.' },
+  son: { bar: 0.8, basis: 'anchored', reach: [['lon', 84.13, 1400, 3], ['lon', 84.2, 2200, 2.5], ['lon', 84.8, 1550, 3.5], ['lon', 84.86, 1500, 5]],
+    facts: 'A very wide sandy bed: Indrapuri barrage 1.41 km, about 2-5 km at Dehri in flood, Koilwar bridge 1.44-1.61 km bank to bank. Mean flow about 1,000 m3/s, in the dry season a thread of about 90 m.' },
+  ghaghara: { bar: 0.8, basis: 'anchored', reach: [['lon', 83.45, 800, 5], ['lon', 84.0, 900, 6], ['lon', 84.67, 1100, 7]],
+    facts: 'Mean flow about 3,000 m3/s (Chhapra). Joins the Ganga at Revelganj. Old surveys found as little as 0.75 m of low-water depth on its shoals.' },
+  gandak: { bar: 0.7, basis: 'anchored', reach: [['lat', 27.38, 900, 4], ['lat', 27.1, 800, 5], ['lat', 26.45, 650, 6], ['lat', 25.7, 600, 6.5]],
+    facts: 'Mean flow about 1,600 m3/s, lean season 190-390 m3/s, record flood 15,000-20,000 m3/s. A multi-channel fan river below Valmiki Nagar; the old Hajipur-Sonpur bridge is 720 m.' },
+  kosi: { bar: 1.0, basis: 'anchored', reach: [['lat', 26.5, 1300, 5], ['lat', 26.3, 5000, 4.5], ['lat', 26.0, 6500, 4.5], ['lat', 25.75, 5000, 4], ['lat', 25.55, 2400, 4], ['lat', 25.45, 800, 5]],
+    facts: 'Mean flow about 2,100 m3/s, record 25,900 m3/s (1968). Active channel 1.3 km at the barrage, 6.2 km at the Mahasetu, 7.3 km at Baluaha Ghat, 0.6 km at Kursela; the embankments stand 12-16 km apart. Braided threads 30-1000 m wide and 0.7-5.4 m deep.' },
+  bagmati: { bar: 0, basis: 'anchored', reach: [['lat', 26.7, 70, 3], ['lat', 26.15, 100, 4], ['lat', 25.6, 132, 4.5]],
+    facts: 'Mean flow 156-189 m3/s. 132 m wide where it meets the Kosi near Baltara (CWC 2016); narrower upstream.' },
+  burhigandak: { bar: 0, basis: 'estimated', reach: [['lon', 84.6, 40, 2.5], ['lon', 85.36, 90, 4], ['lon', 85.78, 120, 4.5], ['lon', 86.5, 200, 5.5]], facts: 'No measured width found: follows its discharge only (it grows towards Khagaria).' },
+  kamla: { bar: 0, basis: 'estimated', reach: [['lat', 26.55, 60, 3], ['lat', 26.15, 90, 3.5], ['lat', 25.6, 110, 4]], facts: 'No measured width found: estimated.' },
+};
+
+// BRIDGES (planning only: nothing is built yet, roads come later). Length in metres from the sources; approx = the position is taken from the town, to be fixed when the road network is designed.
+//   Bridges must agree with the channel: the span has to clear the carved width at its spot (REACHES above) and the approaches need the river's embankments.
+export const BRIDGES = [
+  { name: 'Mahatma Gandhi Setu (Patna-Hajipur)', river: 'ganga', lat: 25.6219, lon: 85.2071, len: 5575, note: 'road, 47 spans, crosses the whole flood plain' },
+  { name: 'Rajendra Setu (Mokama-Simaria)', river: 'ganga', lat: 25.399, lon: 85.921, len: 2000, note: 'rail-cum-road, about', approx: true },
+  { name: 'Vikramshila Setu (Bhagalpur-Naugachia)', river: 'ganga', lat: 25.27, lon: 87.0, len: 4700, note: 'road', approx: true },
+  { name: 'Koilwar (Abdul Bari) Bridge', river: 'son', lat: 25.5658, lon: 84.7982, len: 1440, note: 'rail-cum-road, bank to bank' },
+  { name: 'Indrapuri Barrage', river: 'son', lat: 24.8369, lon: 84.1344, len: 1407, note: 'barrage with road on top' },
+  { name: 'Kosi Barrage (Birpur)', river: 'kosi', lat: 26.52, lon: 86.94, len: 1149, note: '56 gates', approx: true },
+  { name: 'Kosi Rail Mahasetu (Nirmali-Bhaptiyahi)', river: 'kosi', lat: 26.33, lon: 86.58, len: 1900, note: 'rail', approx: true },
+  { name: 'Hajipur-Sonpur Gandak bridge', river: 'gandak', lat: 25.68, lon: 85.19, len: 720, note: 'old rail-cum-road bridge', approx: true },
+];

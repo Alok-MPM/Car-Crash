@@ -7,7 +7,7 @@
 //   W and D are estimates from the river type (not survey data): the numbers are in bihardata.js and shown in the Bharat panel next to each river.
 import { toTile, fromTile } from './geo.js';
 import { vnoise } from './regions.js';
-import { RIVER_TABLE, BAKED, BIHAR_BBOX, BIHAR_OUTLINE } from './bihardata.js';
+import { RIVER_TABLE, BAKED, BIHAR_BBOX, BIHAR_OUTLINE, REACHES } from './bihardata.js';
 
 const Z = 12, MPP = 34.3, CS = 512, LIM = 22000;       // zoom of the pixel grid, ground metres per pixel (Bihar), grid cell (m), only rivers within 22 km of the frame origin are used
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -36,6 +36,43 @@ function matchKnown(names) {
     for (const id of Object.keys(ALIAS)) for (const a of ALIAS[id]) if (n === a || (a.length > 5 && n.includes(a) && !(id === 'gandak' && n.includes('burhi')))) return id;
   }
   return null;
+}
+// ---- width / depth along a river: anchors (bihardata REACHES) become points on the map via the baked route, then every vertex of ANY route (baked or real) takes the blend of its two nearest anchors
+const ANCH = new Map();
+function anchorsFor(id) {
+  if (ANCH.has(id)) return ANCH.get(id);
+  const spec = REACHES[id], b = BAKED[id], out = [];
+  if (spec && b) for (const [axis, val, W, D] of spec.reach) {
+    const k = axis === 'lat' ? 0 : 1; let hit = null;
+    for (const ln of b.lines) {
+      for (let i = 1; i < ln.length && !hit; i++) {
+        const a = ln[i - 1], c = ln[i];
+        if ((a[k] - val) * (c[k] - val) <= 0 && a[k] !== c[k]) { const f = (val - a[k]) / (c[k] - a[k]); hit = [a[0] + (c[0] - a[0]) * f, a[1] + (c[1] - a[1]) * f]; }
+      }
+      if (hit) break;
+    }
+    if (hit) { const t = toTile(hit[0], hit[1], Z); out.push({ x: t[0] * 256, y: t[1] * 256, W, D }); }
+  }
+  ANCH.set(id, out); return out;
+}
+function reachAt(anch, x, y, W0, D0, out) {
+  const n = anch.length;
+  if (n === 0) { out[0] = W0; out[1] = D0; return; }
+  if (n === 1) { out[0] = anch[0].W; out[1] = anch[0].D; return; }
+  let bi = 0, bt = 0, bd = 1e30;
+  for (let i = 0; i < n - 1; i++) {
+    const a = anch[i], c = anch[i + 1], dx = c.x - a.x, dy = c.y - a.y; let t = ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1); t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = x - (a.x + dx * t), ey = y - (a.y + dy * t), d = ex * ex + ey * ey; if (d < bd) { bd = d; bi = i; bt = t; }
+  }
+  const a = anch[bi], c = anch[bi + 1];
+  out[0] = Math.exp(Math.log(a.W) + (Math.log(c.W) - Math.log(a.W)) * bt); out[1] = a.D + (c.D - a.D) * bt;
+}
+function blur(a, r) {   // box filter along the river (twice): no jump where the nearest anchor segment changes
+  const n = a.length, t = new Float32Array(n);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let j = Math.max(0, i - r); j <= Math.min(n - 1, i + r); j++) { s += a[j]; c++; } t[i] = s / c; }
+    a.set(t);
+  }
 }
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9ऀ-ॿ]+/g, '-').replace(/^-|-$/g, '');
 
@@ -107,13 +144,15 @@ export class Rivers {
   constructor(T) {
     this.T = T; this.rivers = []; this.on = false; this.source = 'none'; this.status = 'not loaded'; this.onChange = null;
     this.grid = new Map(); this.nSeg = 0; this.cells = 0;
-    this._c = { x: NaN, z: NaN, depth: 0, k: 0, ri: -1, a: 9, dr: 0 };
+    this._c = { x: NaN, z: NaN, depth: 0, k: 0, belt: 0, ri: -1, a: 9, dr: 0, W: 0, D: 0 };
     this._bd = new Float64Array(0); this._bs = new Int32Array(0); this._bt = new Float64Array(0); this._tt = new Int32Array(0);
     this.useBaked();
   }
   // ---------------------------------------------------------------- data
   _make(meta, lines, q, smooth) {
-    const W = meta.W, rv = { id: meta.id, name: meta.name, hi: meta.hi || '', W, D: meta.D, braid: meta.braid || 0, sand: meta.sand === undefined ? 0.4 : meta.sand, source: meta.source || '', route: meta.route || '', q, parts: [], len: 0, ph: hstr(meta.id) * 6.283, hw: W / 2, R: 0.75 * W + 4 };
+    const W = meta.W, spec = REACHES[meta.id] || {}, anch = anchorsFor(meta.id), tmp = [0, 0];
+    const rv = { id: meta.id, name: meta.name, hi: meta.hi || '', W, D: meta.D, braid: meta.braid || 0, sand: meta.sand === undefined ? 0.4 : meta.sand, source: meta.source || '', route: meta.route || '', q, parts: [], len: 0, ph: hstr(meta.id) * 6.283,
+      bar: spec.bar || 0, basis: anch.length > 1 ? spec.basis || 'estimated' : 'estimated', facts: spec.facts || '', Wmin: 1e9, Wmax: 0, Dmax: 0 };
     for (const ln of lines) {
       let p = []; for (const [la, lo] of ln) { const t = toTile(la, lo, Z); p.push(t[0] * 256, t[1] * 256); }
       if (p.length < 4) continue;
@@ -123,7 +162,24 @@ export class Rivers {
       for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1]) * MPP;
       rv.parts.push({ p: Float64Array.from(p), cum }); rv.len += cum[n - 1] / 1000;
     }
+    this._reach(rv, anch, tmp);
     return rv;
+  }
+  // width and depth at every vertex of every part (anchors, or the river's own constants)
+  _reach(rv, anch, tmp) {
+    rv.Wmin = 1e9; rv.Wmax = 0; rv.Dmax = 0; let sw = 0, sn = 0;
+    for (const pt of rv.parts) {
+      const n = pt.p.length / 2; pt.W = new Float32Array(n); pt.D = new Float32Array(n);
+      for (let i = 0; i < n; i++) { reachAt(anch, pt.p[2 * i], pt.p[2 * i + 1], rv.W, rv.D, tmp); pt.W[i] = Math.log(tmp[0]); pt.D[i] = tmp[1]; }
+      if (anch.length > 1) { blur(pt.W, 10); blur(pt.D, 10); }
+      for (let i = 0; i < n; i++) { pt.W[i] = Math.exp(pt.W[i]); if (pt.W[i] < rv.Wmin) rv.Wmin = pt.W[i]; if (pt.W[i] > rv.Wmax) rv.Wmax = pt.W[i]; if (pt.D[i] > rv.Dmax) rv.Dmax = pt.D[i]; sw += pt.W[i]; sn++; }
+    }
+    if (sn) rv.W = sw / sn; else { rv.Wmin = rv.Wmax = rv.W; rv.Dmax = rv.D; }
+    // the river's overall flow direction (first to last anchor, or the two ends of the route): bars and threads are stretched along it, so islands are long and thin like real chars, not round blobs
+    let ax, ay, bx, by;
+    if (anch.length > 1) { ax = anch[0].x; ay = anch[0].y; bx = anch[anch.length - 1].x; by = anch[anch.length - 1].y; }
+    else { const p0 = rv.parts[0], p1 = rv.parts[rv.parts.length - 1]; if (p0 && p1) { ax = p0.p[0]; ay = p0.p[1]; bx = p1.p[p1.p.length - 2]; by = p1.p[p1.p.length - 1]; } }
+    const ang = ax === undefined ? 0 : Math.atan2(by - ay, bx - ax); rv.cs = Math.cos(ang); rv.sn = Math.sin(ang);
   }
   useBaked() {
     const list = [];
@@ -158,6 +214,7 @@ export class Rivers {
       }
       const r = this._make(meta, lines, 3, false);
       for (const pt of r.parts) { const s = simplify(Array.from(pt.p), 0.3); const n = s.length / 2, cum = new Float64Array(n); for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(s[2 * i] - s[2 * i - 2], s[2 * i + 1] - s[2 * i - 1]) * MPP; pt.p = Float64Array.from(densify(s, 300 / MPP)); const m2 = pt.p.length / 2, c2 = new Float64Array(m2); for (let i = 1; i < m2; i++) c2[i] = c2[i - 1] + Math.hypot(pt.p[2 * i] - pt.p[2 * i - 2], pt.p[2 * i + 1] - pt.p[2 * i - 1]) * MPP; pt.cum = c2; }
+      this._reach(r, anchorsFor(meta.id), [0, 0]);
       list.push(r);
     }
     // a known river the real data does not have (not mapped as a way here): keep its baked route
@@ -207,7 +264,7 @@ export class Rivers {
     this.ox = gx0 * MPP; this.oz = gy0 * MPP; this.kx = MPP / sx; this.kz = MPP / sz;     // noise is read in absolute (frame independent) coordinates: the bed never changes when the world is re-centred
     let cnt = 0;
     for (const rv of this.rivers) for (const pt of rv.parts) cnt += pt.p.length / 2;
-    const SX0 = new Float32Array(cnt), SZ0 = new Float32Array(cnt), SX1 = new Float32Array(cnt), SZ1 = new Float32Array(cnt), RIV = new Int16Array(cnt), CUM = new Float32Array(cnt), LN = new Float32Array(cnt);
+    const SX0 = new Float32Array(cnt), SZ0 = new Float32Array(cnt), SX1 = new Float32Array(cnt), SZ1 = new Float32Array(cnt), RIV = new Int16Array(cnt), CUM = new Float32Array(cnt), LN = new Float32Array(cnt), W0 = new Float32Array(cnt), W1 = new Float32Array(cnt), D0 = new Float32Array(cnt), D1 = new Float32Array(cnt);
     let k = 0; const grid = this.grid;
     this.rivers.forEach((rv, ri) => {
       for (const pt of rv.parts) {
@@ -216,8 +273,8 @@ export class Rivers {
         for (let i = 1; i < n; i++) {
           const x1 = (p[2 * i] - gx0) * sx, z1 = (p[2 * i + 1] - gy0) * sz;
           if (!((x0 < -LIM && x1 < -LIM) || (x0 > LIM && x1 > LIM) || (z0 < -LIM && z1 < -LIM) || (z0 > LIM && z1 > LIM))) {
-            SX0[k] = x0; SZ0[k] = z0; SX1[k] = x1; SZ1[k] = z1; RIV[k] = ri; CUM[k] = pt.cum[i - 1]; LN[k] = pt.cum[i] - pt.cum[i - 1];
-            const R = rv.R, ca = Math.floor((Math.min(x0, x1) - R) / CS), cb = Math.floor((Math.max(x0, x1) + R) / CS), da = Math.floor((Math.min(z0, z1) - R) / CS), db = Math.floor((Math.max(z0, z1) + R) / CS);
+            SX0[k] = x0; SZ0[k] = z0; SX1[k] = x1; SZ1[k] = z1; RIV[k] = ri; CUM[k] = pt.cum[i - 1]; LN[k] = pt.cum[i] - pt.cum[i - 1]; W0[k] = pt.W[i - 1]; W1[k] = pt.W[i]; D0[k] = pt.D[i - 1]; D1[k] = pt.D[i];
+            const R = Math.max(W0[k], W1[k]) + 30, ca = Math.floor((Math.min(x0, x1) - R) / CS), cb = Math.floor((Math.max(x0, x1) + R) / CS), da = Math.floor((Math.min(z0, z1) - R) / CS), db = Math.floor((Math.max(z0, z1) + R) / CS);
             for (let cj = da; cj <= db; cj++) for (let ci = ca; ci <= cb; ci++) { const key = (ci + 2048) * 4096 + cj + 2048; let l = grid.get(key); if (!l) grid.set(key, l = []); l.push(k); }
             k++;
           }
@@ -225,13 +282,13 @@ export class Rivers {
         }
       }
     });
-    this.S = { SX0, SZ0, SX1, SZ1, RIV, CUM, LN }; this.nSeg = k; this.cells = grid.size; this.on = k > 0;
+    this.S = { SX0, SZ0, SX1, SZ1, RIV, CUM, LN, W0, W1, D0, D1 }; this.nSeg = k; this.cells = grid.size; this.on = k > 0;
   }
   // ---------------------------------------------------------------- the channel at a point of the frame: {depth (m below the surface), k (sand / bed colour weight), ri (river index), a (|distance from the thalweg| / half width), dr (depth / D)}
   eval(x, z) {
     const c = this._c;
     if (x === c.x && z === c.z) return c;
-    c.x = x; c.z = z; c.depth = 0; c.k = 0; c.ri = -1; c.a = 9; c.dr = 0;
+    c.x = x; c.z = z; c.depth = 0; c.k = 0; c.belt = 0; c.ri = -1; c.a = 9; c.dr = 0; c.W = 0; c.D = 0;
     if (!this.on) return c;
     const list = this.grid.get((Math.floor(x / CS) + 2048) * 4096 + Math.floor(z / CS) + 2048);
     if (!list) return c;
@@ -244,39 +301,52 @@ export class Rivers {
       if (bs[r] < 0) { bs[r] = s; bd[r] = d2; bt[r] = t; tt[nt++] = r; }
       else if (d2 < bd[r]) { bd[r] = d2; bs[r] = s; bt[r] = t; }
     }
-    const X = this.ox + x * this.kx, Zc = this.oz + z * this.kz;
-    let bestDepth = 0, bestK = 0, bestRi = -1, bestA = 9, bestDr = 0;
+    const X = this.ox + x * this.kx, Zc = this.oz + z * this.kz, W0 = S.W0, W1 = S.W1, D0 = S.D0, D1 = S.D1;
+    let bestNet = 0, bestK = 0, bestBelt = 0, bestKey = 0, bestRi = -1, bestA = 9, bestDr = 0, bestW = 0, bestD = 0;
     for (let q = 0; q < nt; q++) {
       const r = tt[q], s = bs[r], t = bt[r]; bs[r] = -1;
       const rv = this.rivers[r], d = Math.sqrt(bd[r]);
-      if (d > rv.R) continue;
-      const W = rv.W, hw = rv.hw, ph = rv.ph;
+      const W = W0[s] + (W1[s] - W0[s]) * t, Dl = D0[s] + (D1[s] - D0[s]) * t;       // width and depth of the river HERE (they change along its course)
+      if (d > W + 30) continue;
+      const ua = X * rv.cs + Zc * rv.sn, va = -X * rv.sn + Zc * rv.cs;          // along / across the river's overall direction (a fixed rotation per river: continuous)
+      const hw = W / 2, ph = rv.ph, Wn = rv.W;       // noise scales use the river's MEAN width: a scale that changed with the local width would shift the noise (X is ~1e7 m) and tear the ground
       // The channel depends ONLY on the distance to the river line (continuous everywhere, whichever segment is nearest): no side / chainage terms, because those jump where two segments meet
       // (the inside of a bend, a long straight segment) and cut vertical walls into the ground. The deepest line still wanders from bank to bank, through a smooth low-frequency noise.
-      let a = (d - 0.22 * hw * vnoise(X / (W * 3 + 150) + ph, Zc / (W * 3 + 150) + 2.7)) / hw;
-      a += 0.07 * vnoise(X / (W * 0.5 + 6) + ph, Zc / (W * 0.5 + 6));                              // ragged banks
+      // W and Dl vary slowly and smoothly along the river (blurred over about 6 km), so they do not break that.
+      let a = (d - 0.22 * hw * vnoise(X / (Wn * 3 + 150) + ph, Zc / (Wn * 3 + 150) + 2.7)) / hw;
+      a += 0.07 * vnoise(X / (Wn * 0.5 + 6) + ph, Zc / (Wn * 0.5 + 6));                              // ragged banks
       const bed = 1 - sstep(0.4, 1.1, a);                                                          // a smooth cross-section: the bed in the middle, sloping banks (never a wall)
       const k = 1 - sstep(0.95, 1.45, a);
-      if (k <= 0) continue;
-      let depth = 0, dr = 0;
+      const belt = 1 - sstep(1.35, 2.0, a);                                                        // the sandy flood-plain strip beside the channel (colour only)
+      if (belt <= 0) continue;
+      let net = 0, dr = 0;
       if (bed > 0) {
-        const pool = 0.35 + 0.65 * (0.5 + 0.5 * vnoise(X / (W * 0.9 + 14) + ph, Zc / (W * 0.9 + 14)));      // pools and sand bars along the bed
+        const pool = 0.25 + 0.75 * (0.5 + 0.5 * vnoise(ua / (Wn * 0.9 + 14) / 2 + ph, va / (Wn * 0.9 + 14)));      // pools and shoals along the bed (the shoal is about a quarter of the pool depth)
         let f = pool;
-        if (rv.braid > 0) { const thr = sstep(0.25, 0.75, 1 - Math.abs(vnoise(X / (W * 0.3 + 8) + ph * 2, Zc / (W * 0.3 + 8) - ph))); f *= 1 - rv.braid + rv.braid * (0.12 + 0.88 * thr); }   // threads and islands
-        dr = bed * f; depth = rv.D * dr;
+        if (rv.braid > 0) { const thr = sstep(0.25, 0.75, 1 - Math.abs(vnoise(ua / (Wn * 0.3 + 8) / 3.5 + ph * 2, va / (Wn * 0.3 + 8) - ph))); f *= 1 - rv.braid + rv.braid * (0.12 + 0.88 * thr); }   // threads and islands
+        // sand bars (chars): in the wide sand-bed rivers some of the bed stands above the dry-season water level
+        const bm = rv.bar > 0 && W > 300 ? sstep(0.56, 0.74, vnoise(ua / (Wn * 0.4 + 25) / 3 + ph * 3 + 9, va / (Wn * 0.4 + 25) - 5)) * (1 - sstep(0.55, 0.95, a)) : 0;
+        dr = bed * f * (1 - bm); net = Dl * dr - rv.bar * bm * bed;
       }
-      if (k > bestK || (k === bestK && depth > bestDepth)) { bestK = k; bestRi = r; bestA = a; }
-      if (depth > bestDepth) { bestDepth = depth; bestDr = dr; }
+      const key = k > 0 ? k : belt * 0.5;
+      if (key > bestKey) { bestKey = key; bestRi = r; bestA = a; bestW = W; bestD = Dl; }
+      if (Math.abs(net) > Math.abs(bestNet)) { bestNet = net; bestDr = dr; }
+      if (k > bestK) bestK = k; if (belt > bestBelt) bestBelt = belt;
     }
-    c.depth = bestDepth; c.k = bestK; c.ri = bestRi; c.a = bestA; c.dr = bestDr;
+    c.depth = bestNet; c.k = bestK; c.belt = bestBelt; c.ri = bestRi; c.a = bestA; c.dr = bestDr; c.W = bestW; c.D = bestD;
     return c;
   }
   depth(x, z) { return this.on ? this.eval(x, z).depth : 0; }
   // the ground colour of the channel (sand bars pale and dry, deep parts darker and damp, silt rivers greyer). out: [r, g, b, moisture, cover, hard]
   ground(x, z, out) {
     if (!this.on) return;
-    const c = this.eval(x, z); if (c.k < 0.01) return;
-    const rv = this.rivers[c.ri], wet = clamp(c.dr * 1.15, 0, 1), vv = 0.92 + 0.1 * vnoise((this.ox + x * this.kx) * 0.6 + 3, (this.oz + z * this.kz) * 0.6 - 4) + 0.06 * vnoise((this.ox + x * this.kx) * 0.07, (this.oz + z * this.kz) * 0.07);
+    const c = this.eval(x, z); if (c.belt < 0.01) return;
+    const rv = this.rivers[c.ri], X = this.ox + x * this.kx, Zc = this.oz + z * this.kz, vv = 0.92 + 0.1 * vnoise(X * 0.6 + 3, Zc * 0.6 - 4) + 0.06 * vnoise(X * 0.07, Zc * 0.07);
+    // beside the channel: pale river silt / sand on the flood plain, fading out (the big sand-bed rivers carry most of it)
+    const bk = (c.belt - c.k > 0 ? c.belt - c.k : 0) * (0.18 + 0.42 * rv.sand) * clamp(c.W / 400, 0.2, 1);
+    if (bk > 0.004) { const sc = mixc(SILT, SAND, rv.sand * 0.8); out[0] += (sc[0] * vv * 1.15 - out[0]) * bk; out[1] += (sc[1] * vv * 1.15 - out[1]) * bk; out[2] += (sc[2] * vv * 1.15 - out[2]) * bk; }
+    if (c.k < 0.01) return;
+    const wet = clamp(c.dr * 1.15, 0, 1);
     const base = mixc(SILT, SAND, rv.sand), col = mixc(base, [base[0] * 0.5, base[1] * 0.48, base[2] * 0.45], wet * 0.85), k = c.k;
     out[0] += (col[0] * vv - out[0]) * k; out[1] += (col[1] * vv - out[1]) * k; out[2] += (col[2] * vv - out[2]) * k;
     out[3] += (0.28 + 0.3 * wet - out[3]) * k;
@@ -286,10 +356,10 @@ export class Rivers {
   at(x, z) {
     const c = this.eval(x, z); if (c.ri < 0 || c.k < 0.05) return null;
     const rv = this.rivers[c.ri];
-    return { id: rv.id, name: rv.name, hi: rv.hi, depth: c.depth, dr: c.dr, a: c.a, inChannel: c.a < 1.0, W: rv.W, D: rv.D, q: rv.q };
+    return { id: rv.id, name: rv.name, hi: rv.hi, depth: c.depth, dr: c.dr, a: c.a, inChannel: c.a < 1.0, W: c.W, D: c.D, q: rv.q };
   }
   // ---------------------------------------------------------------- UI helpers
-  list() { return this.rivers.map((r) => ({ id: r.id, name: r.name, hi: r.hi, W: r.W, D: r.D, braid: r.braid, len: r.len, q: r.q, source: r.source, route: r.route })).sort((a, b) => b.len - a.len); }
+  list() { return this.rivers.map((r) => ({ id: r.id, name: r.name, hi: r.hi, W: r.W, Wmin: r.Wmin, Wmax: r.Wmax, D: r.Dmax || r.D, braid: r.braid, bar: r.bar, basis: r.basis, facts: r.facts, len: r.len, q: r.q, source: r.source, route: r.route })).sort((a, b) => b.len - a.len); }
   // a place on the river to stand at (developer inspection): the vertex of its longest part that lies inside the state, nearest the middle of those
   stand(id) {
     const r = this.rivers.find((q) => q.id === id); if (!r) return null;

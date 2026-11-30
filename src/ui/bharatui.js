@@ -2,6 +2,7 @@
 //   (Bihar relief map with the rivers, the rivers with their width and depth, stand at a place or on a river to look at it, check the fetched heights against known real heights, terrain loader state).
 //   The panel is an inspection tool for the builder; the game itself has no teleport (the player drives).
 import { KNOWN, PLACES, HOME, LEGACY, inBihar } from '../engines/bharat/bharat.js';
+import { BRIDGES } from '../engines/bharat/bihardata.js';
 import { BiharMap } from './biharmap.js';
 import { initMiniMap } from './minimap.js';
 
@@ -49,8 +50,10 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
 <h4>Map of Bihar (tap a spot to stand there)</h4>
 <canvas id="bhMap"></canvas><p class="note" id="bhMapNote"></p>
 <h4>Rivers: width and depth of each channel</h4>
-<p class="note">${bharat.rivers.status}. Widths and depths are estimates from the river type (no survey data); the channels are dry for now, the water engine comes later and fills them.</p>
-<div id="bhRivers">${rl.map((r) => `<div class="rv"><div><b>${r.name}</b> ${r.hi}<small>width ${r.W} m · deepest ${r.D} m below the dry-season water level${r.braid > 0.3 ? ' · braided (threads and islands)' : ''} · ${r.len.toFixed(0)} km in the map area<br>${qn(r.q)}${r.source ? ' · from ' + r.source : ''}</small></div><button data-id="${r.id}">Stand here</button></div>`).join('')}</div>
+<p class="note">${bharat.rivers.status}. Width changes along each river (tributaries add to its flow); the pool depths are estimates because nobody has surveyed them. The channels are dry for now, the water engine comes later and fills them.</p>
+<div id="bhRivers">${rl.map((r) => `<div class="rv"><div><b>${r.name}</b> ${r.hi}<small>width ${Math.round(r.Wmin) === Math.round(r.Wmax) ? Math.round(r.W) : Math.round(r.Wmin) + ' - ' + Math.round(r.Wmax)} m along its course · deepest pool ${r.D.toFixed(1)} m below the dry-season water level${r.bar > 0 ? ' · sand bars ' + r.bar.toFixed(1) + ' m above it' : ''}${r.braid > 0.3 ? ' · braided (threads and islands)' : ''} · ${r.len.toFixed(0)} km in the map area<br>${r.basis === 'anchored' ? 'width anchored to real bridges / barrages / gauge reports' : 'width ESTIMATED (no measured width found)'} · ${qn(r.q)}${r.source ? ' · from ' + r.source : ''}${r.facts ? '<br>' + r.facts : ''}</small></div><button data-id="${r.id}">Stand here</button></div>`).join('')}</div>
+<h4>Bridges planned (nothing built yet, roads come later)</h4>
+<table id="bhBridges">${BRIDGES.map((b) => `<tr><td>${b.name}</td><td>${(b.len / 1000).toFixed(2)} km</td><td>${b.note}${b.approx ? ' (position approx.)' : ''}</td></tr>`).join('')}</table>
 <h4>Places</h4>
 <div class="grid" id="bhPlaces">${PLACES.map((q, i) => `<button class="pl" data-i="${i}"><b>${q[0]}</b><small>${q[3]}</small></button>`).join('')}</div>
 <h4>Go to lat / lon (inspection, Bihar only)</h4>
@@ -102,7 +105,7 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
     if (bharat.on && !(inMenu && inMenu())) {
       const km = bharat.odo / 1000;
       hud.style.display = 'block';
-      const rn = bharat.riverNow, rtxt = rn ? (rn.inChannel ? ` <i>·</i> <b>${rn.name}${rn.hi ? ' ' + rn.hi : ''}</b> channel, bed ${rn.depth.toFixed(1)} m below the water level` : ` <i>·</i> by the ${rn.name}`) : '';
+      const rn = bharat.riverNow, rtxt = rn ? (rn.inChannel ? ` <i>·</i> <b>${rn.name}${rn.hi ? ' ' + rn.hi : ''}</b> ${Math.round(rn.W)} m wide here, ` + (rn.depth < -0.05 ? `sand bar ${(-rn.depth).toFixed(1)} m above the water level` : `bed ${Math.max(0, rn.depth).toFixed(1)} m below the water level`) : ` <i>·</i> by the ${rn.name}${rn.hi ? ' ' + rn.hi : ''}`) : '';
       const nr = mini && mini.near(); hud.innerHTML = `<b>${fmtLL(g.lat, g.lon)}</b> <i>·</i> ${g.alt.toFixed(0)} m${nr ? ' <i>·</i> ' + nr : ''} <i>·</i> ${bharat.surface || ''}${rtxt} <i>·</i> ${km < 10 ? km.toFixed(2) : km.toFixed(1)} km driven`;
     } else hud.style.display = 'none';
     if (open) {
