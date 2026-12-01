@@ -144,7 +144,7 @@ export class Rivers {
   constructor(T) {
     this.T = T; this.rivers = []; this.on = false; this.source = 'none'; this.status = 'not loaded'; this.onChange = null;
     this.grid = new Map(); this.nSeg = 0; this.cells = 0;
-    this._c = { x: NaN, z: NaN, depth: 0, k: 0, belt: 0, ri: -1, a: 9, dr: 0, W: 0, D: 0 };
+    this._c = { x: NaN, z: NaN, depth: 0, k: 0, belt: 0, ri: -1, a: 9, dr: 0, W: 0, D: 0, bk: 0 };
     this._bd = new Float64Array(0); this._bs = new Int32Array(0); this._bt = new Float64Array(0); this._tt = new Int32Array(0);
     this.useBaked();
   }
@@ -210,7 +210,7 @@ export class Rivers {
       else {
         let L = 0; for (const ln of lines) for (let i = 1; i < ln.length; i++) L += Math.hypot((ln[i][0] - ln[i - 1][0]) * 111, (ln[i][1] - ln[i - 1][1]) * 100);
         if (L < 5) continue;
-        meta = { id: key, name: gr.name, hi: gr.hi, W: L > 100 ? 70 : L > 40 ? 45 : 30, D: L > 100 ? 3 : L > 40 ? 2.5 : 2, braid: 0, sand: 0.4, source: '', route: 'Named on the map (OpenStreetMap); size estimated from its length' };
+        meta = { id: key, name: gr.name, hi: gr.hi, W: L > 100 ? 70 : L > 40 ? 45 : 30, D: L > 100 ? 4.5 : L > 40 ? 3.5 : 3, braid: 0, sand: 0.4, source: '', route: 'Named on the map (OpenStreetMap); size estimated from its length' };
       }
       const r = this._make(meta, lines, 3, false);
       for (const pt of r.parts) { const s = simplify(Array.from(pt.p), 0.3); const n = s.length / 2, cum = new Float64Array(n); for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(s[2 * i] - s[2 * i - 2], s[2 * i + 1] - s[2 * i - 1]) * MPP; pt.p = Float64Array.from(densify(s, 300 / MPP)); const m2 = pt.p.length / 2, c2 = new Float64Array(m2); for (let i = 1; i < m2; i++) c2[i] = c2[i - 1] + Math.hypot(pt.p[2 * i] - pt.p[2 * i - 2], pt.p[2 * i + 1] - pt.p[2 * i - 1]) * MPP; pt.cum = c2; }
@@ -288,7 +288,7 @@ export class Rivers {
   eval(x, z) {
     const c = this._c;
     if (x === c.x && z === c.z) return c;
-    c.x = x; c.z = z; c.depth = 0; c.k = 0; c.belt = 0; c.ri = -1; c.a = 9; c.dr = 0; c.W = 0; c.D = 0;
+    c.x = x; c.z = z; c.depth = 0; c.k = 0; c.belt = 0; c.ri = -1; c.a = 9; c.dr = 0; c.W = 0; c.D = 0; c.bk = 0;
     if (!this.on) return c;
     const list = this.grid.get((Math.floor(x / CS) + 2048) * 4096 + Math.floor(z / CS) + 2048);
     if (!list) return c;
@@ -302,7 +302,7 @@ export class Rivers {
       else if (d2 < bd[r]) { bd[r] = d2; bs[r] = s; bt[r] = t; }
     }
     const X = this.ox + x * this.kx, Zc = this.oz + z * this.kz, W0 = S.W0, W1 = S.W1, D0 = S.D0, D1 = S.D1;
-    let bestNet = 0, bestK = 0, bestBelt = 0, bestKey = 0, bestRi = -1, bestA = 9, bestDr = 0, bestW = 0, bestD = 0;
+    let bestNet = 0, bestK = 0, bestBelt = 0, bestKey = 0, bestRi = -1, bestA = 9, bestDr = 0, bestW = 0, bestD = 0, bestBk = 0;
     for (let q = 0; q < nt; q++) {
       const r = tt[q], s = bs[r], t = bt[r]; bs[r] = -1;
       const rv = this.rivers[r], d = Math.sqrt(bd[r]);
@@ -315,25 +315,31 @@ export class Rivers {
       // W and Dl vary slowly and smoothly along the river (blurred over about 6 km), so they do not break that.
       let a = (d - 0.22 * hw * vnoise(X / (Wn * 3 + 150) + ph, Zc / (Wn * 3 + 150) + 2.7)) / hw;
       a += 0.07 * vnoise(X / (Wn * 0.5 + 6) + ph, Zc / (Wn * 0.5 + 6));                              // ragged banks
-      const bed = 1 - sstep(0.4, 1.1, a);                                                          // a smooth cross-section: the bed in the middle, sloping banks (never a wall)
-      const k = 1 - sstep(0.95, 1.45, a);
-      const belt = 1 - sstep(1.35, 2.0, a);                                                        // the sandy flood-plain strip beside the channel (colour only)
+      // THE CROSS-SECTION: a real river is a trough, not a dimple. The banks fall steeply (about 1 : 2.5) over a few metres to the bed; the bed is deepest along the thalweg (the wandering line a = 0)
+      // and shallower toward the banks; pools and shoals vary it along the river. Wide rivers are therefore deepest in the middle, narrow ones deep bank to bank.
+      const e = (1 - a) * hw;                                                                      // metres inside the bank edge (negative outside)
+      const run = Math.min(clamp(Dl * 2.5, 6, 70), hw * 0.7);                                      // horizontal run of the bank slope
+      const bank = e <= 0 ? 0 : e >= run ? 1 : sstep(0, run, e);
+      const k = 1 - sstep(0.92, 1.16, a);
+      const belt = 1 - sstep(1.1, 1.9, a);                                                         // the sandy flood-plain strip beside the channel (colour only)
       if (belt <= 0) continue;
       let net = 0, dr = 0;
-      if (bed > 0) {
-        const pool = 0.25 + 0.75 * (0.5 + 0.5 * vnoise(ua / (Wn * 0.9 + 14) / 2 + ph, va / (Wn * 0.9 + 14)));      // pools and shoals along the bed (the shoal is about a quarter of the pool depth)
-        let f = pool;
-        if (rv.braid > 0) { const thr = sstep(0.25, 0.75, 1 - Math.abs(vnoise(ua / (Wn * 0.3 + 8) / 3.5 + ph * 2, va / (Wn * 0.3 + 8) - ph))); f *= 1 - rv.braid + rv.braid * (0.12 + 0.88 * thr); }   // threads and islands
-        // sand bars (chars): in the wide sand-bed rivers some of the bed stands above the dry-season water level
+      if (bank > 0) {
+        const ac = a < 0 ? 0 : a > 1 ? 1 : a;
+        const cross = 1 - 0.32 * ac * ac;                                                          // thalweg deepest, edges shallower
+        const pool = 0.5 + 0.5 * vnoise(ua / (Wn * 0.9 + 14) / 2 + ph, va / (Wn * 0.9 + 14));       // pools and shoals along the bed
+        let f = (0.55 + 0.45 * pool) * cross;
+        if (rv.braid > 0) { const thr = sstep(0.25, 0.75, 1 - Math.abs(vnoise(ua / (Wn * 0.3 + 8) / 3.5 + ph * 2, va / (Wn * 0.3 + 8) - ph))); f *= 1 - rv.braid + rv.braid * (0.2 + 0.8 * thr); }   // threads and islands
+        // sand bars (chars): in the wide sand-bed rivers some of the bed stands above the dry-season water level, but never the banks
         const bm = rv.bar > 0 && W > 300 ? sstep(0.56, 0.74, vnoise(ua / (Wn * 0.4 + 25) / 3 + ph * 3 + 9, va / (Wn * 0.4 + 25) - 5)) * (1 - sstep(0.55, 0.95, a)) : 0;
-        dr = bed * f * (1 - bm); net = Dl * dr - rv.bar * bm * bed;
+        dr = bank * f * (1 - bm); net = Dl * dr - rv.bar * bm * bank;
       }
       const key = k > 0 ? k : belt * 0.5;
       if (key > bestKey) { bestKey = key; bestRi = r; bestA = a; bestW = W; bestD = Dl; }
-      if (Math.abs(net) > Math.abs(bestNet)) { bestNet = net; bestDr = dr; }
+      if (Math.abs(net) > Math.abs(bestNet)) { bestNet = net; bestDr = dr; bestBk = bank; }
       if (k > bestK) bestK = k; if (belt > bestBelt) bestBelt = belt;
     }
-    c.depth = bestNet; c.k = bestK; c.belt = bestBelt; c.ri = bestRi; c.a = bestA; c.dr = bestDr; c.W = bestW; c.D = bestD;
+    c.depth = bestNet; c.k = bestK; c.belt = bestBelt; c.ri = bestRi; c.a = bestA; c.dr = bestDr; c.W = bestW; c.D = bestD; c.bk = bestBk;
     return c;
   }
   depth(x, z) { return this.on ? this.eval(x, z).depth : 0; }
@@ -348,6 +354,7 @@ export class Rivers {
     if (c.k < 0.01) return;
     const wet = clamp(c.dr * 1.15, 0, 1);
     const base = mixc(SILT, SAND, rv.sand), col = mixc(base, [base[0] * 0.5, base[1] * 0.48, base[2] * 0.45], wet * 0.85), k = c.k;
+    const bb = 1 + 0.2 * 4 * c.bk * (1 - c.bk); col[0] *= bb; col[1] *= bb; col[2] *= bb;                     // the cut bank face: a little paler and drier than the bed below it
     out[0] += (col[0] * vv - out[0]) * k; out[1] += (col[1] * vv - out[1]) * k; out[2] += (col[2] * vv - out[2]) * k;
     out[3] += (0.28 + 0.3 * wet - out[3]) * k;
     if (k > 0.3) { out[4] = 0; out[5] = 0; }
