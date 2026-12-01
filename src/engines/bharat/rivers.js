@@ -14,7 +14,8 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const hstr = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
-const SILT = [0.2, 0.16, 0.11], SAND = [0.5, 0.42, 0.3];
+const SILT = [0.17, 0.14, 0.1], SAND = [0.42, 0.37, 0.28];
+const WL = 0.4;          // the dry-season water surface lies this share of the bankfull depth D below the bank top (bank height 0.4 D, water 0.6 D at the pools); the water engine reads it
 
 // names the real map uses for each river (lower case)
 const ALIAS = {
@@ -318,10 +319,12 @@ export class Rivers {
       // THE CROSS-SECTION: a real river is a trough, not a dimple. The banks fall steeply (about 1 : 2.5) over a few metres to the bed; the bed is deepest along the thalweg (the wandering line a = 0)
       // and shallower toward the banks; pools and shoals vary it along the river. Wide rivers are therefore deepest in the middle, narrow ones deep bank to bank.
       const e = (1 - a) * hw;                                                                      // metres inside the bank edge (negative outside)
+      const o = -e;                                                                                // metres outside the bank edge
       const run = Math.min(clamp(Dl * 2.5, 6, 70), hw * 0.7);                                      // horizontal run of the bank slope
       const bank = e <= 0 ? 0 : e >= run ? 1 : sstep(0, run, e);
-      const k = 1 - sstep(0.92, 1.16, a);
-      const belt = 1 - sstep(1.1, 1.9, a);                                                         // the sandy flood-plain strip beside the channel (colour only)
+      const k = 1 - sstep(-4, 8, o);                                                               // the bed colour stops at the bank (metres, not a share of the width: a 6 km river does not paint its whole plain)
+      const bw = Math.max(30, 20 + 0.012 * W);                                                     // the strip of river silt / natural levee beside the bank: 30 .. 100 m whatever the river's width
+      const belt = 1 - sstep(0, bw, o);
       if (belt <= 0) continue;
       let net = 0, dr = 0;
       if (bank > 0) {
@@ -330,9 +333,13 @@ export class Rivers {
         const pool = 0.5 + 0.5 * vnoise(ua / (Wn * 0.9 + 14) / 2 + ph, va / (Wn * 0.9 + 14));       // pools and shoals along the bed
         let f = (0.55 + 0.45 * pool) * cross;
         if (rv.braid > 0) { const thr = sstep(0.25, 0.75, 1 - Math.abs(vnoise(ua / (Wn * 0.3 + 8) / 3.5 + ph * 2, va / (Wn * 0.3 + 8) - ph))); f *= 1 - rv.braid + rv.braid * (0.2 + 0.8 * thr); }   // threads and islands
-        // sand bars (chars): in the wide sand-bed rivers some of the bed stands above the dry-season water level, but never the banks
+        // sand bars (chars): in the wide sand-bed rivers some of the bed stands above the dry-season water (WL below the bank top), but never the banks
         const bm = rv.bar > 0 && W > 300 ? sstep(0.56, 0.74, vnoise(ua / (Wn * 0.4 + 25) / 3 + ph * 3 + 9, va / (Wn * 0.4 + 25) - 5)) * (1 - sstep(0.55, 0.95, a)) : 0;
-        dr = bank * f * (1 - bm); net = Dl * dr - rv.bar * bm * bank;
+        dr = bank * f * (1 - bm); net = Dl * dr + Math.max(0, Dl * WL - rv.bar) * bm * bank;
+      } else if (o < 90) {
+        // the natural levee: the bank top stands a little above the plain behind it (silt dropped by the floods), a metre or so
+        const lw = bw * 0.8, lv = clamp(0.07 * Dl, 0.3, 1.2) * sstep(0, lw * 0.25, o) * (1 - sstep(lw * 0.25, lw, o));
+        net = -lv;
       }
       const key = k > 0 ? k : belt * 0.5;
       if (key > bestKey) { bestKey = key; bestRi = r; bestA = a; bestW = W; bestD = Dl; }
@@ -352,8 +359,8 @@ export class Rivers {
     const bk = (c.belt - c.k > 0 ? c.belt - c.k : 0) * (0.18 + 0.42 * rv.sand) * clamp(c.W / 400, 0.2, 1);
     if (bk > 0.004) { const sc = mixc(SILT, SAND, rv.sand * 0.8); out[0] += (sc[0] * vv * 1.15 - out[0]) * bk; out[1] += (sc[1] * vv * 1.15 - out[1]) * bk; out[2] += (sc[2] * vv * 1.15 - out[2]) * bk; }
     if (c.k < 0.01) return;
-    const wet = clamp(c.dr * 1.15, 0, 1);
-    const base = mixc(SILT, SAND, rv.sand), col = mixc(base, [base[0] * 0.5, base[1] * 0.48, base[2] * 0.45], wet * 0.85), k = c.k;
+    const wet = clamp(c.dr * 1.3 - 0.08, 0, 1);                                                       // pools: the bed is damp, dark, grey; shoals and bars: pale and dry (so the depth shows in the colour, even across a 6 km channel)
+    const base = mixc(SILT, SAND, rv.sand), col = mixc(base, [base[0] * 0.36, base[1] * 0.37, base[2] * 0.4], wet * 0.92), k = c.k;
     const bb = 1 + 0.2 * 4 * c.bk * (1 - c.bk); col[0] *= bb; col[1] *= bb; col[2] *= bb;                     // the cut bank face: a little paler and drier than the bed below it
     out[0] += (col[0] * vv - out[0]) * k; out[1] += (col[1] * vv - out[1]) * k; out[2] += (col[2] * vv - out[2]) * k;
     out[3] += (0.28 + 0.3 * wet - out[3]) * k;
@@ -363,9 +370,10 @@ export class Rivers {
   at(x, z) {
     const c = this.eval(x, z); if (c.ri < 0 || c.k < 0.05) return null;
     const rv = this.rivers[c.ri];
-    return { id: rv.id, name: rv.name, hi: rv.hi, depth: c.depth, dr: c.dr, a: c.a, inChannel: c.a < 1.0, W: c.W, D: c.D, q: rv.q };
+    return { id: rv.id, name: rv.name, hi: rv.hi, depth: c.depth, dr: c.dr, a: c.a, inChannel: c.a < 1.0, W: c.W, D: c.D, wl: c.D * WL, q: rv.q };
   }
   // ---------------------------------------------------------------- UI helpers
+  waterLevel(x, z) { const c = this.eval(x, z); return c.ri >= 0 && c.k > 0.05 ? c.D * WL : 0; }      // the dry-season water surface, metres BELOW the bank top (what the water engine will fill to); 0 outside a channel
   list() { return this.rivers.map((r) => ({ id: r.id, name: r.name, hi: r.hi, W: r.W, Wmin: r.Wmin, Wmax: r.Wmax, D: r.Dmax || r.D, braid: r.braid, bar: r.bar, basis: r.basis, facts: r.facts, len: r.len, q: r.q, source: r.source, route: r.route })).sort((a, b) => b.len - a.len); }
   // a place on the river to stand at (developer inspection): the vertex of its longest part that lies inside the state, nearest the middle of those
   stand(id) {
