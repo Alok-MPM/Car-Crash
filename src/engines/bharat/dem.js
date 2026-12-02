@@ -92,6 +92,7 @@ export class Dem {
     if (img.close) img.close();
     const d = this.ctx.getImageData(0, 0, TS, TS).data, h = new Float32Array(TS * TS), rel = new Uint8Array(TS * TS);
     for (let i = 0, o = 0; i < h.length; i++, o += 4) h[i] = d[o] * 256 + d[o + 1] + d[o + 2] / 256 - 32768;
+    t.despiked = despike(h);
     for (let j = 0; j < TS; j++) for (let i = 0; i < TS; i++) {
       let mn = 1e9, mx = -1e9;
       for (let dj = -1; dj <= 1; dj++) { const jj = j + dj < 0 ? 0 : j + dj > TS - 1 ? TS - 1 : j + dj; for (let di = -1; di <= 1; di++) { const ii = i + di < 0 ? 0 : i + di > TS - 1 ? TS - 1 : i + di, v = h[jj * TS + ii]; if (v < mn) mn = v; if (v > mx) mx = v; } }
@@ -103,6 +104,7 @@ export class Dem {
   put(z, x, y, h) {
     const k = this._k(z, x, y); let t = this.tiles.get(k);
     if (!t) { t = { z, x, y, state: 0, h: null, rel: null, used: this.stamp, tries: 0, retryAt: 0 }; this.tiles.set(k, t); }
+    t.despiked = despike(h);
     const rel = new Uint8Array(TS * TS);
     for (let j = 0; j < TS; j++) for (let i = 0; i < TS; i++) {
       let mn = 1e9, mx = -1e9;
@@ -154,6 +156,50 @@ export class Dem {
     }
     return s;
   }
+}
+// DESPIKE: radar / stitching glitches in the elevation data (a pixel, a cluster or a smooth bump standing tens or hundreds of metres off its surroundings) become tall cones or mounds in the mesh,
+// and no river, field or road is shaped like that. Only PLAIN tiles are touched (5th-95th percentile spread under 60 m; a mountain tile is skipped whole).
+//   A glitch is told from a real hill by its profile: a hill keeps falling away beyond the ring (the median of a ring of radius 2R is as far below the ring R again), a glitch does not (it stands on level ground).
+//   So a pixel is a glitch when it is more than `up` above (or `down` below) the median of the ring R round it AND the ring 2R is less than half as far below that ring.
+//   narrow pass: R = 4 pixels (about 120 m), 12 m up / 15 m down, the pixel and a 2 pixel skirt are set to the ring median.
+//   wide pass (deep plain only: spread under 40 m and median height under 90 m, i.e. the Ganga plain, never the foothills): R = 12 (about 400 m), 40 m up / 25 m down, repeated up to three times so a broad bump is
+//   eroded from the top. Embankments (under 12 m), hills that keep rising toward their top (any size, up to about 40 m above a 400 m ring) and mountain tiles are untouched.
+// Returns how many pixels were changed.
+function ringOffsets(R) { const q = R >> 1; return [[R, 0], [-R, 0], [0, R], [0, -R], [R, R], [-R, R], [R, -R], [-R, -R], [R, q], [R, -q], [-R, q], [-R, -q], [q, R], [-q, R], [q, -R], [-q, -R]]; }
+const RINGS = new Map();
+const cl8 = (v) => (v < 0 ? 0 : v > TS - 1 ? TS - 1 : v);
+function ringMed(h, i, j, ring, r) {
+  for (let k = 0; k < 16; k++) r[k] = h[cl8(j + ring[k][1]) * TS + cl8(i + ring[k][0])];
+  for (let a = 1; a < 16; a++) { const x = r[a]; let b = a - 1; while (b >= 0 && r[b] > x) { r[b + 1] = r[b]; b--; } r[b + 1] = x; }
+  return (r[7] + r[8]) * 0.5;
+}
+function dsPass(h, R, up, down, skirt) {
+  if (!RINGS.has(R)) RINGS.set(R, [ringOffsets(R), ringOffsets(R * 2)]);
+  const [ring1, ring2] = RINGS.get(R), r = new Float32Array(16), mask = [], med = [], qu = up * 0.6, qd = down * 0.6;
+  for (let j = 0; j < TS; j++) for (let i = 0; i < TS; i++) {
+    const o = j * TS + i, v = h[o], q = (h[j * TS + cl8(i - R)] + h[j * TS + cl8(i + R)] + h[cl8(j - R) * TS + i] + h[cl8(j + R) * TS + i]) * 0.25;
+    if (v - q < qu && q - v < qd) continue;                                                       // cheap reject: nearly every pixel of a plain
+    const m = ringMed(h, i, j, ring1, r), d = v - m;
+    if (d > up) { if (m - ringMed(h, i, j, ring2, r) < 0.5 * d) { mask.push(o); med.push(m); } }
+    else if (-d > down) { if (ringMed(h, i, j, ring2, r) - m < -0.5 * d) { mask.push(o); med.push(m); } }
+  }
+  if (!mask.length) return 0;
+  const out = h.slice(); let changed = 0;
+  for (let k = 0; k < mask.length; k++) {
+    const o = mask[k], m = med[k], j = (o / TS) | 0, i = o - j * TS;
+    for (let dj = -skirt; dj <= skirt; dj++) for (let di = -skirt; di <= skirt; di++) { const p = cl8(j + dj) * TS + cl8(i + di); if (Math.abs(out[p] - m) > 1.5) { out[p] = m; changed++; } }
+  }
+  h.set(out);
+  return changed;
+}
+export function despike(h) {
+  const ss = []; for (let i = 0; i < h.length; i += 13) ss.push(h[i]);
+  ss.sort((a, b) => a - b);
+  const range = ss[Math.floor(ss.length * 0.95)] - ss[Math.floor(ss.length * 0.05)], mid = ss[ss.length >> 1];
+  if (range > 60) return 0;                                                                        // not a plain: leave it alone
+  let c = dsPass(h, 4, 12, 15, 2);
+  if (range < 40 && mid < 90) for (let k = 0; k < 3; k++) { const w = dsPass(h, 12, 40, 25, 3); c += w; if (!w) break; }
+  return c;
 }
 function tilePix(lat, lon, z) {
   const n = 2 ** z, s = Math.sin(Math.max(-85.05112878, Math.min(85.05112878, lat)) * Math.PI / 180);

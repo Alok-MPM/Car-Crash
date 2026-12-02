@@ -171,7 +171,7 @@ export class Terrain {
   _buildChunk(level, ci, cj) {
     const S = LEAF0 * 2 ** level, N = 32, st = S / N, X0 = ci * S, Z0 = cj * S, cx = X0 + S / 2, cz = Z0 + S / 2;
     const G = N + 3, H = new Float32Array(G * G);
-    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) H[j * G + i] = this.h(X0 + (i - 1) * st, Z0 + (j - 1) * st);
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const v = this.h(X0 + (i - 1) * st, Z0 + (j - 1) * st); H[j * G + i] = v === v && v > -9000 && v < 9000 ? v : (this.lastElev === undefined ? 0 : this.lastElev - this.E0); }   // a non-finite height can never reach the mesh (a NaN vertex is drawn as a spike on some GPUs)
     const yb = H[(N / 2 + 1) * G + N / 2 + 1];
     const cl = this.baseClimate(cx, cz), gc = this._gc, soft = yb + this.E0 < 1300;
     const V = (N + 1) * (N + 1), SK = 4 * (N + 1), nv = V + SK;
