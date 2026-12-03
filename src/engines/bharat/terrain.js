@@ -7,6 +7,7 @@
 import { toTile, fromTile } from './geo.js';
 import { Regions } from './regions.js';
 import { Rivers } from './rivers.js';
+import { SN, mixSoils, topTwo, SI } from './soilmap.js';
 
 const TS = 256;
 const hash2 = (i, j) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -28,7 +29,7 @@ export class Terrain {
     this.mat = { kind: 7, base: [1, 1, 1], texScale: 1, flake: 4, poly: -1, under: true };   // flake 4: the ground shader reads colour / moisture / cover from the vertices
     this.stats = { built: 0, leaves: 0, hits: 0 };
     this.detailOn = true;
-    this.reg = new Regions(); this._gc = [0, 0, 0, 0, 0, 0];
+    this.reg = new Regions(); this._gc = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; this._sm = [0, 0, 0, 0];
     this.rivers = new Rivers(this);                    // named river channels carved into h() (rivers.js)
     this._ceil = new Map();
     const prev = dem.onChange;
@@ -153,19 +154,34 @@ export class Terrain {
   // aridity of the region at a local point (cached per chunk / window)
   baseClimate(x, z) { const g = this.localToGeo(x, z); return { a0: this.reg.base(g[0], g[1]), lat: g[0] }; }
   // the bare soil colour (linear) at a point, whatever grows on it: clods and dust thrown by a wheel take it
-  soilColourAt(x, z) { const o = this._sc || (this._sc = [0, 0, 0, 0, 0, 0]); this.groundAt(x, z, this.elev(x, z), this.slopeNy(x, z), this.baseClimate(x, z), o, 0.5); return this.reg.lastSoil; }
-  // out: [r, g, b, moisture, cover, hard]. e: real elevation (m).
+  soilColourAt(x, z) { const o = this._sc || (this._sc = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); this.groundAt(x, z, this.elev(x, z), this.slopeNy(x, z), this.baseClimate(x, z), o, 0.5); return this.reg.lastSoil; }
+  // out: [r, g, b, moisture, cover, hard, soil id 1, soil id 2, share of id 2, pebble amount]. e: real elevation (m).
+  //   The ground is Gemini's soils wherever he has one (Bihar plain, the river beds): colour and moisture are the weights' own (dry khadar is pale and dry, paddy mud dark and soaked), the ids (res <= 1, i.e. the
+  //   terrain window) tell the shader which two textures to draw. Anywhere else (other states, rock, snow, the platform) the older region ground stays.
   groundAt(x, z, e, ny, cl, out, res = 0.5) {
-    const gx = this.gx0 + x / this.sx, gy = this.gy0 + z / this.sz;
-    this.reg.at(cl.a0, cl.lat, e, ny, gx, gy, out, res);
+    const gx = this.gx0 + x / this.sx, gy = this.gy0 + z / this.sz, reg = this.reg, W = reg.sw, rv = this.rivers;
+    reg.at(cl.a0, cl.lat, e, ny, gx, gy, out, res, rv.khadar(x, z));
     const sw = this.stampW(x, z);
     if (sw > 0) {   // on a hand-built platform the ground is the old proving-ground lawn
       out[0] += (0.12 - out[0]) * sw; out[1] += (0.22 - out[1]) * sw; out[2] += (0.07 - out[2]) * sw; out[3] += (0.3 - out[3]) * sw; out[4] += (0.25 - out[4]) * sw; out[5] *= 1 - sw;
+      for (let i = 0; i < SN; i++) W[i] *= 1 - sw;
     }
-    this.rivers.ground(x, z, out);                      // sand / silt bed of a river channel
+    const cr = rv.ground(x, z, out, W);                 // river bed / bank / bars / flood silt: soil weights of the channel
+    const tw = Math.min(1, this._sumW(W)), sm = this._sm;
+    if (tw > 0.003 && mixSoils(W, reg.season, sm) > 0) {
+      const tone = reg.tone * (1 + (rv.tone - 1) * cr), mt = (1 - tw);
+      out[0] = out[0] * mt + sm[0] * tone * tw; out[1] = out[1] * mt + sm[1] * tone * tw; out[2] = out[2] * mt + sm[2] * tone * tw;
+      out[3] = Math.min(0.95, Math.max(0.03, out[3] * mt + (sm[3] + reg.nbv) * tw));
+      reg.lastSoil = [sm[0], sm[1], sm[2]];
+    }
+    if (res <= 1) {
+      topTwo(W, tw, out, 6);
+      out[9] = Math.min(1, W[SI.pebble_bed] * 0.9 + W[SI.river_bank] * 0.12 + W[SI.bhangar] * 0.03);   // loose stones lying on top (the shader scatters them), more on a pebble bed
+    } else { out[6] = out[7] = out[8] = out[9] = 0; }
     if (this.carveColor) { const k = this.carveColor(x, z); if (k > 0) { out[0] += (0.33 - out[0]) * k; out[1] += (0.27 - out[1]) * k; out[2] += (0.18 - out[2]) * k; out[4] = 0; out[3] = Math.max(out[3], 0.5 * k); } }
     return out;
   }
+  _sumW(W) { let t = 0; for (let i = 0; i < SN; i++) t += W[i]; return t; }
 
   // ---------------------------------------------------------------- chunk meshes
   _buildChunk(level, ci, cj) {

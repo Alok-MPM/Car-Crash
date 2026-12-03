@@ -7,6 +7,7 @@
 import { Dem } from './dem.js';
 import { Terrain } from './terrain.js';
 import { TerrainWindow } from './terrainwin.js';
+import { SoilLib } from './soilgpu.js';
 import { Frame, toTile, geoDist } from './geo.js';
 import { BIHAR_BBOX } from './bihardata.js';
 import { inBihar } from './rivers.js';
@@ -26,6 +27,7 @@ export class Bharat {
     this.dem = new Dem({ zoom: 12 });
     this.T = new Terrain(this.dem, r);
     this.tw = new TerrainWindow(r.gl);
+    this.soilLib = new SoilLib(r.gl, r.aniso); r.soilLib = this.soilLib; this.soilLib.start();      // Gemini's twelve soils: baked in a worker, uploaded one by one, used by the ground the moment they are here
     this.on = false; this.atHome = true; this.off = [0, 0]; this.parked = [];
     this.homeFrame = null; this.status = 'starting';
     this.odo = 0; this._last = null; this.region = [1, 1, 0, 1]; this.surface = ''; this._surfT = 0; this.rebases = 0;

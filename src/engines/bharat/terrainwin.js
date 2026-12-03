@@ -12,19 +12,22 @@ export const WN = 256, WC = 0.5, WSIZE = WN * WC, BS = 16;
 export class TerrainWindow {
   constructor(gl) {
     this.gl = gl;
-    this.H = new Float32Array(WN * WN); this.G = new Uint8Array(WN * WN * 4);
-    this.th = gl.createTexture(); this.tg = gl.createTexture();
+    this.H = new Float32Array(WN * WN); this.G = new Uint8Array(WN * WN * 4); this.I = new Uint8Array(WN * WN * 4);     // I = Gemini soil ids: soil 1, soil 2, share of soil 2, loose stones
+    this.th = gl.createTexture(); this.tg = gl.createTexture(); this.ti = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + 5); gl.bindTexture(gl.TEXTURE_2D, this.th);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, WN, WN, 0, gl.RED, gl.FLOAT, this.H);
     for (const [pn, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, pn, v);
     gl.activeTexture(gl.TEXTURE0 + 6); gl.bindTexture(gl.TEXTURE_2D, this.tg);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WN, WN, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.G);
     for (const [pn, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, pn, v);
+    gl.activeTexture(gl.TEXTURE0 + 7); gl.bindTexture(gl.TEXTURE_2D, this.ti);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WN, WN, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.I);
+    for (const [pn, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, pn, v);
     gl.activeTexture(gl.TEXTURE0);
     this.ci = 1 << 30; this.cj = 1 << 30;   // origin cell of the window
     this.ox = 0; this.oz = 0; this.size = WSIZE; this.on = false;
     this.queue = []; this.queued = new Set(); this.dirty = false; this.cl = null; this.cx = 0; this.cz = 0;
-    this.out = [0, 0, 0, 0, 0, 0]; this.stats = { cells: 0, coarse: 0 };
+    this.out = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; this.stats = { cells: 0, coarse: 0 };
     this.fine = new Uint8Array((WN / BS) * (WN / BS)); this._hs = new Float32Array(25);
   }
   _slot(gi, gj) { const n = WN / BS; return ((((gj / BS) % n) + n) % n) * n + ((((gi / BS) % n) + n) % n); }
@@ -90,10 +93,13 @@ export class TerrainWindow {
       T.groundAt(x, z, y + E0, T.slopeNy(x, z), cl, out);
       const code = out[5] > 0.5 ? (out[0] > 0.5 ? 255 : 254) : Math.round(out[4] / 0.25) * 50 + Math.min(49, Math.round(out[3] * 49));   // 254 = bare rock / scree, 255 = snow and ice (hard ground)
       G[o * 4] = Math.round(Math.sqrt(Math.min(1, out[0])) * 255); G[o * 4 + 1] = Math.round(Math.sqrt(Math.min(1, out[1])) * 255); G[o * 4 + 2] = Math.round(Math.sqrt(Math.min(1, out[2])) * 255); G[o * 4 + 3] = code;
+      this._ids(o, out);
     }
     this.fine[this._slot(gi, gj)] = 1;
     this.stats.cells += BS * BS;
   }
+  // the soil ids of a cell (rock and snow are not soil: id 0)
+  _ids(o, out) { const I = this.I, q = o * 4, h = out[5] > 0.5; I[q] = h ? 0 : out[6]; I[q + 1] = h ? 0 : out[7]; I[q + 2] = Math.round(out[8] * 255); I[q + 3] = Math.round(out[9] * 255); }
   // a quick version of a block: heights bilinear from 5 x 5 samples (2 m apart), ground from 4 x 4 samples; replaced by the exact cells (_fill) as soon as there is time
   _coarse(T, gi, gj) {
     const H = this.H, G = this.G, out = this.out, cl = this.cl, E0 = T.E0, hs = this._hs, S = 4;
@@ -111,7 +117,7 @@ export class TerrainWindow {
       const r = Math.round(Math.sqrt(Math.min(1, out[0])) * 255), g = Math.round(Math.sqrt(Math.min(1, out[1])) * 255), b = Math.round(Math.sqrt(Math.min(1, out[2])) * 255);
       for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
         const wi = ((gi + gi4 * S + i) % WN + WN) % WN, wj = ((gj + gj4 * S + j) % WN + WN) % WN, o = (wj * WN + wi) * 4;
-        G[o] = r; G[o + 1] = g; G[o + 2] = b; G[o + 3] = code;
+        G[o] = r; G[o + 1] = g; G[o + 2] = b; G[o + 3] = code; this._ids(o >> 2, out);
       }
     }
     this.fine[this._slot(gi, gj)] = 0; this.stats.coarse++;
@@ -123,13 +129,16 @@ export class TerrainWindow {
     gl.activeTexture(gl.TEXTURE0 + 6); gl.bindTexture(gl.TEXTURE_2D, this.tg);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WN, WN, gl.RGBA, gl.UNSIGNED_BYTE, this.G);
+    gl.activeTexture(gl.TEXTURE0 + 7); gl.bindTexture(gl.TEXTURE_2D, this.ti);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WN, WN, gl.RGBA, gl.UNSIGNED_BYTE, this.I);
     gl.activeTexture(gl.TEXTURE0);
   }
   // cover / moisture / height at a point straight from the window (CPU side: the soil classifier and the physics use it)
   at(x, z, out) {
     const ci = Math.floor(x / WC), cj = Math.floor(z / WC), wi = ((ci % WN) + WN) % WN, wj = ((cj % WN) + WN) % WN, o = wj * WN + wi;
     if (ci < this.ci || ci >= this.ci + WN || cj < this.cj || cj >= this.cj + WN) return false;
-    const code = this.G[o * 4 + 3], k = Math.floor(code / 50);
+    const code = this.G[o * 4 + 3], k = Math.floor(code / 50), q = o * 4;
+    out.s1 = this.I[q]; out.s2 = this.I[q + 1]; out.sb = this.I[q + 2] / 255; out.stone = this.I[q + 3] / 255;      // Gemini soil under this point: ids (0 = none), share of the second, loose stones
     if (code >= 254) { out.cover = -1; out.moist = 0.4; out.hard = code === 255 ? 2 : 1; return true; }
     out.hard = 0; out.cover = k * 0.25; out.moist = (code - k * 50) / 49; return true;
   }

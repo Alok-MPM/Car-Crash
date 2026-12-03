@@ -462,6 +462,16 @@ export class Renderer {
       gl.activeTexture(gl.TEXTURE0 + 6); gl.bindTexture(gl.TEXTURE_2D, tw.tg);
       gl.uniform4f(u.uTO, tw.ox, tw.oz, tw.size, 1);
     } else gl.uniform4f(u.uTO, 0, 0, 128, 0);
+    // Gemini's soils: ids of the window (unit 7), the soil texture arrays (units 8, 9), mean colour / roughness per soil
+    gl.uniform1i(u.uTI, 7); gl.uniform1i(u.uSoilA, 8); gl.uniform1i(u.uSoilB, 9); gl.uniform1i(u.uSoilC, 10);
+    const sl = this.soilLib;
+    if (sl && sl.ready > 0 && tw && tw.on) {
+      gl.activeTexture(gl.TEXTURE0 + 7); gl.bindTexture(gl.TEXTURE_2D, tw.ti);
+      gl.activeTexture(gl.TEXTURE0 + 8); gl.bindTexture(gl.TEXTURE_2D_ARRAY, sl.A);
+      gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D_ARRAY, sl.B);
+      gl.activeTexture(gl.TEXTURE0 + 10); gl.bindTexture(gl.TEXTURE_2D_ARRAY, sl.C);
+      gl.uniform4fv(u.uSoilM, sl.M); gl.uniform4fv(u.uSoilP, sl.P); gl.uniform1f(u.uSoilTex, 1);
+    } else gl.uniform1f(u.uSoilTex, 0);
     gl.activeTexture(gl.TEXTURE0);
 
     const trans = [];

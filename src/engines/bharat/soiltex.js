@@ -1066,11 +1066,15 @@ export function soilColour(id, moist, out) {
 // bake one soil and pack it for the GPU: A = RGBA8 (albedo rgb, local roughness a), B = RGBA8 (normal x, normal y, crack field, height). mean = average linear colour of the texture (the shader uses detail / mean)
 export function packSoil(key) {
   const soil = SOILS[key], r = generateSoilTextures(soil), S = TEX_SIZE, N = S * S, A = new Uint8Array(N * 4), B = new Uint8Array(N * 4);
-  const c = r.topColCanvas._d, n = r.topNormCanvas._d, q = r.topRoughCanvas._d; let mr = 0, mg = 0, mb = 0;
+  const c = r.topColCanvas._d, n = r.topNormCanvas._d, q = r.topRoughCanvas._d, sc = r.sideColCanvas._d, sq = r.sideRoughCanvas._d, C = new Uint8Array(N * 4); let mr = 0, mg = 0, mb = 0, rr = 0;
   for (let i = 0; i < N; i++) {
     const o = i * 4; A[o] = c[o]; A[o + 1] = c[o + 1]; A[o + 2] = c[o + 2]; A[o + 3] = q[o];
     B[o] = n[o]; B[o + 1] = n[o + 1]; B[o + 2] = q[o + 1]; B[o + 3] = q[o + 2];
-    mr += Math.pow(c[o] / 255, 2.2); mg += Math.pow(c[o + 1] / 255, 2.2); mb += Math.pow(c[o + 2] / 255, 2.2);
+    C[o] = sc[o]; C[o + 1] = sc[o + 1]; C[o + 2] = sc[o + 2]; C[o + 3] = sq[o];       // C = the cut side profile (strata): what a pit wall shows
+    mr += Math.pow(c[o] / 255, 2.2); mg += Math.pow(c[o + 1] / 255, 2.2); mb += Math.pow(c[o + 2] / 255, 2.2); rr += q[o];
   }
-  return { A, B, size: S, mean: [mr / N, mg / N, mb / N], soil };
+  return { A, B, C, size: S, mean: [mr / N, mg / N, mb / N], rm: rr / N / 255, soil };
 }
+
+// per soil, for the ground shader: roughness when dry / when wet (Gemini's own numbers)
+export const SOIL_ROUGH = SOIL_KEYS.map((k) => [SOILS[k].roughness.dry, SOILS[k].roughness.wet]);

@@ -149,6 +149,13 @@ uniform float uTerr, uUnder; // this draw IS the patch / is a flat ground sheet 
 uniform vec2 uEyeXZ;       // true eye position (the fragment position is eye-relative)
 uniform highp sampler2D uTG;   // terrain window ground: rgb = sqrt(colour), a = cover * 50 + moisture * 49 (nearest)
 uniform vec4 uTO;          // terrain window origin x, z, size, 1 = on
+uniform highp sampler2D uTI;           // terrain window: Gemini soil ids (r = soil 1, g = soil 2, b = share of soil 2, a = loose stones), unit 7
+uniform highp sampler2DArray uSoilA;   // Gemini's twelve soils, one layer each (unit 8): albedo (sRGB) + local roughness
+uniform highp sampler2DArray uSoilB;   // (unit 9): normal x, normal y, crack field, height
+uniform highp sampler2DArray uSoilC;   // (unit 10): the cut side profile of each soil (strata), what a pit wall shows
+uniform vec4 uSoilM[12];               // mean colour of each soil texture (linear) + 1 once that soil is baked and uploaded
+uniform vec4 uSoilP[12];               // roughness dry, roughness wet, mean local roughness, total depth of the strata (m)
+uniform float uSoilTex;                // 1 = the soil library is bound
 uniform float uNear2;   // kind 11 (tree pictures): squared radius around the eye inside which pictures are hidden because the real 3D tree is drawn
 uniform vec4 uLP[4], uLD[4], uLC[4];
 uniform int uNL;
@@ -205,6 +212,47 @@ float pebbles(vec2 gp, float pw, out float shade){
   vec2 o = (vec2(h21(i + 1.1), h21(i + 5.3)) - .5) * .5; float rad = 0.12 + 0.14 * h21(i + 9.1);
   shade = h21(i + 2.2);
   return (1. - smoothstep(rad * .75, rad, length(f - o))) * bl(38., pw);
+}
+const vec2 GNS = vec2(1., 1.);   // Gemini's normal map: n.xy = -(dh/dx, dh/dv) (checked against his height channel), v along world z
+// ---- GEMINI'S SOILS. The ground is cut into 4 m cells with ragged borders; each cell shows the 1 m soil tile in its own orientation (mirrored / turned / shifted: only integer-matrix changes, so the tile stays seamless),
+// and the borders are crossfaded over 0.3 m. The tile therefore never repeats as a pattern. Gradients come from the unwrapped world coordinate (textureGrad), so mip level and anisotropy stay right across cells.
+void gsTap(float layer, vec2 gp, vec2 cell, vec2 dx, vec2 dy, bool wantB, float wgt, inout vec4 A, inout vec4 B){
+  vec2 cm = mod(cell, 128.);
+  float r1 = h21(cm + 13.1), r2 = h21(cm + 71.7), o = floor(h21(cm + 5.3) * 8.);
+  if (layer > 1.5 && layer < 2.5) { r1 = 0.; r2 = 0.; o = 0.; }    // ploughed soil: straight parallel furrows must stay parallel and in phase, so its tile is never turned or shifted (a plain 1 m repeat of furrows is not noticeable)
+  vec2 uv = gp - cell * 4. + vec2(r1, r2);
+  bool mx = mod(o, 2.) > 0.5, my = mod(floor(o * 0.5), 2.) > 0.5, sw = o > 3.5;
+  if (mx) { uv.x = -uv.x; dx.x = -dx.x; dy.x = -dy.x; }
+  if (my) { uv.y = -uv.y; dx.y = -dx.y; dy.y = -dy.y; }
+  if (sw) { uv = uv.yx; dx = dx.yx; dy = dy.yx; }
+  A += textureGrad(uSoilA, vec3(uv, layer), dx, dy) * wgt;
+  if (wantB) {
+    vec4 b = textureGrad(uSoilB, vec3(uv, layer), dx, dy);
+    vec2 n = b.xy * 2. - 1.;
+    if (sw) n = n.yx;
+    if (mx) n.x = -n.x;
+    if (my) n.y = -n.y;
+    B += vec4(n, b.zw) * wgt;
+  }
+}
+void gsoil(float layer, vec2 gp, vec2 q, vec2 dx, vec2 dy, bool wantB, out vec4 A, out vec4 B){
+  A = vec4(0.); B = vec4(0.);
+  vec2 cq = q * 0.25, cell = floor(cq), fq = cq - cell, ed = min(fq, 1. - fq) * 4.;
+  vec2 sg = vec2(fq.x < .5 ? -1. : 1., fq.y < .5 ? -1. : 1.);
+  float wx = 0.5 * (1. - smoothstep(0., 0.3, ed.x)), wy = 0.5 * (1. - smoothstep(0., 0.3, ed.y));
+  gsTap(layer, gp, cell, dx, dy, wantB, (1. - wx) * (1. - wy), A, B);
+  if (wx > 0.01) gsTap(layer, gp, cell + vec2(sg.x, 0.), dx, dy, wantB, wx * (1. - wy), A, B);
+  if (wy > 0.01) gsTap(layer, gp, cell + vec2(0., sg.y), dx, dy, wantB, (1. - wx) * wy, A, B);
+  if (wx > 0.01 && wy > 0.01) gsTap(layer, gp, cell + sg, dx, dy, wantB, wx * wy, A, B);
+}
+// loose stones lying on the ground (river beds, gravel): one grid of cobbles and one of pebbles, each stone a little dome. amt 0..1. cs divides 512 (the pattern is periodic in the wrapped world coordinate)
+float stoneLayer(vec2 gp, float cs, float amt, float pw, out float shade, out vec2 tilt){
+  vec2 c = gp / cs, i = floor(c), f = fract(c) - .5; shade = 0.; tilt = vec2(0.);
+  if (h21(i + 3.7) < 1. - amt) return 0.;
+  vec2 o = (vec2(h21(i + 1.1), h21(i + 5.3)) - .5) * .3; float rad = 0.17 + 0.2 * h21(i + 9.1);
+  vec2 d = f - o; float m = 1. - smoothstep(rad * .8, rad, length(d));
+  shade = h21(i + 2.2); tilt = d / rad * m;
+  return m * bl(1. / cs, pw);
 }
 float shadowPCF(vec4 sc, float dist){
   vec3 p = sc.xyz / sc.w * 0.5 + 0.5;
@@ -281,7 +329,8 @@ void main(){
   // building surfaces: one quad per face, the atlas tile repeats here (vTile = cell + 1, vUv = tile-space coordinate). Gradients are taken from the
   // unwrapped coordinate so mip level and anisotropy are the same as if the face had been cut into 1.2 m quads.
   vec2 dUx = dFdx(vUv), dUy = dFdy(vUv);
-  float pw = max(length(dFdx(vWorldMod.xz)), length(dFdy(vWorldMod.xz))) + 1e-5;   // metres per pixel on the ground
+  vec2 gdx = dFdx(vWorldMod.xz), gdy = dFdy(vWorldMod.xz);                          // taken here, in uniform control flow: the soil textures use them from inside branches
+  float pw = max(length(gdx), length(gdy)) + 1e-5;   // metres per pixel on the ground
   bool tiled = vTile > 0.5 && uKind != 10 && uKind != 11 && uKind != 12;
   vec2 acell = vec2(0.);
   if (uTexOn > 0.5) {
@@ -385,21 +434,35 @@ void main(){
     }
     vec2 gp = vWorldMod.xz * uTexScale;
     float pwg = pw * uTexScale;
+    // ---- which of Gemini's soils lies here (the window's id texture; the lookup is warped a little so the borders between soils are ragged, not cell-shaped)
+    float gk = 0., gsd = 0., w1 = 0., w2 = 0., gpa = 0., i1 = 0., i2 = 0.; vec2 gwarp = vec2(0.);
+    if (tg && uSoilTex > 0.5 && uTO.w > 0.5) {
+      vec2 aw2 = vPosRel.xz + uEyeXZ, wl = aw2 - uTO.xy;
+      gsd = (1. - smoothstep(22., 54., dist)) * step(0., min(wl.x, wl.y)) * step(max(wl.x, wl.y), uTO.z - 1.);
+      if (gsd > 0.003) {
+        gwarp = (vec2(vn2(gp * 1.3 + 7.), vn2(gp * 1.3 + 21.)) - .5) * 0.8;
+        vec4 gI = texelFetch(uTI, ivec2(mod(floor((aw2 + gwarp) * 2.), 256.)), 0) * 255.;
+        i1 = floor(gI.r + .5); i2 = floor(gI.g + .5); gpa = gI.a / 255.;
+        float tt = i1 == i2 ? 0. : gI.b / 255.;
+        w1 = i1 > .5 ? uSoilM[max(int(i1) - 1, 0)].w * (1. - tt) : 0.; w2 = i2 > .5 ? uSoilM[max(int(i2) - 1, 0)].w * tt : 0.;
+        gk = gsd * (w1 + w2);
+      }
+    }
     float f1 = 1.-smoothstep(40.,260.,ddt), f2 = 1.-smoothstep(6.,45.,ddt), f3 = 1.-smoothstep(1.5,16.,ddt);
     // the fine octaves only where their weight is not zero: beyond 16 m / 45 m / 260 m they are not evaluated at all
     float n0 = vn2(gp*0.011), n1 = .5, n2 = .5, n3 = .5, n4 = .5, n5 = .5;
     if (f1 > 0.003) { n1 = vn2(gp*0.07); n2 = vn2(gp*0.45); }
-    if (f2 > 0.003) n3 = vn2(gp*2.4);
-    if (f3 > 0.003) { n4 = vn2(gp*13.); n5 = vn2(gp*21. + 5.); }
-    float v = 1. + 0.30*(n0-.5) + 0.22*(n1-.5)*f1 + 0.16*(n2-.5)*f1 + 0.22*(n3-.5)*f2 + 0.26*(n4-.5)*f3*bl(13., pwg) + 0.12*(n5-.5)*f3*bl(21., pwg);
-    albedo = gbase * v * mix(vec3(1.), vec3(1.10,1.0,0.78), smoothstep(.35,.7,n0));
+    if (f2 > 0.003 && gk < 0.99) n3 = vn2(gp*2.4);
+    if (f3 > 0.003 && gk < 0.99) { n4 = vn2(gp*13.); n5 = vn2(gp*21. + 5.); }
+    float v = 1. + 0.30*(n0-.5)*(1. - 0.55*gk) + 0.22*(n1-.5)*f1 + 0.16*(n2-.5)*f1 + (1. - gk)*(0.22*(n3-.5)*f2 + 0.26*(n4-.5)*f3*bl(13., pwg) + 0.12*(n5-.5)*f3*bl(21., pwg));   // with Gemini's soil the fine grain is his texture, only the large patchiness stays
+    albedo = gbase * v * mix(vec3(1.), vec3(1.10,1.0,0.78), smoothstep(.35,.7,n0) * (1. - 0.85 * gk));
     if (fl > 0.5 && fl < 1.5) albedo *= vec3(0.84, 0.76, 0.82) * mix(0.68, 1., smoothstep(1., 30., dist));   // real turf is darker and more olive than candy green, and darkest close up where blades shade the ground between them
     rough = 0.97; metal = 0.; coat = 0.;
     if (tg) {
       // ---- region soil (EdgeSoil profiles): dry cracked loam, alluvial loam, ploughed furrows, wet soil
       float dry = 1. - smoothstep(0.1, 0.38, moist), wetT = smoothstep(0.42, 0.85, moist);
       if (fl > 1.5 && cov < 0.12 && dry > 0.04 && ddt < 110.) {
-        float fade = (1. - smoothstep(35., 110., ddt)) * dry;
+        float fade = (1. - smoothstep(35., 110., ddt)) * dry * (1. - gk);
         vec2 w1 = wor(gp * 2.4), w2 = wor(gp * 0.62 + 17.);
         float cr1 = smoothstep(0., 0.09, w1.y), cr2 = smoothstep(0., 0.05, w2.y);
         float crev = mix(1., 0.5 + 0.5 * cr1, bl(2.4, pwg) * fade) * mix(1., 0.32 + 0.68 * cr2, bl(0.62, pwg) * fade);
@@ -412,7 +475,7 @@ void main(){
         vec2 fc = floor(gp / 120.); float ang = h21(fc + 5.) * 3.1416;
         float fu = dot(gp, vec2(cos(ang), sin(ang))) * 6.2832 / 0.75;
         float fur = 0.5 + 0.5 * sin(fu + (vn2(gp * 0.5) - .5) * 1.5);
-        float k = (1. - smoothstep(25., 110., ddt)) * bl(1.33, pwg);
+        float k = (1. - smoothstep(25., 110., ddt)) * bl(1.33, pwg) * (1. - gk);
         albedo *= mix(1., 0.62 + 0.5 * fur, k);
         N = normalize(N + vec3(cos(ang), 0., sin(ang)) * cos(fu) * 0.22 * k);
       }
@@ -435,9 +498,44 @@ void main(){
         }
       }
       // wet soil is darker and glossy (keechar when it is soaked)
-      albedo *= mix(1., 0.5, wetT);
-      albedo = mix(albedo, vec3(0.05, 0.034, 0.02), smoothstep(0.7, 0.95, moist) * 0.4);
-      rough = mix(rough, 0.3, wetT * 0.8);
+      albedo *= mix(1., 0.5, wetT * (1. - gk));
+      albedo = mix(albedo, vec3(0.05, 0.034, 0.02), smoothstep(0.7, 0.95, moist) * 0.4 * (1. - gk));
+      rough = mix(rough, 0.3, wetT * 0.8 * (1. - gk));
+    }
+    // ---- GEMINI'S SOIL TEXTURES on top of the soil colour: the colour (moisture-dependent, from the soil table) stays; his texture gives the grain, crumbs, cracks, furrows, kankar, ripples, pebbles. Roughness and normal come from his maps too.
+    if (gk > 0.003) {
+      bool nB = ddt < 36.;
+      vec2 gq = gp + gwarp * 2.;
+      vec4 A1, B1, A2, B2, Bm = vec4(0.);
+      vec3 rat = vec3(1. - w1 - w2); float rgh = 0.;
+      float wetK = smoothstep(0.15, 0.85, moist);
+      if (w1 > 0.002) {
+        int k1 = int(i1) - 1; gsoil(float(k1), gp, gq, gdx, gdy, nB, A1, B1);
+        rat += w1 * A1.rgb / max(uSoilM[k1].rgb, vec3(0.02));
+        rgh += w1 * clamp(mix(uSoilP[k1].x, uSoilP[k1].y, wetK) * A1.a / max(uSoilP[k1].z, 0.2), 0.12, 1.);
+        Bm += w1 * B1;
+      }
+      if (w2 > 0.002) {
+        int k2 = int(i2) - 1; gsoil(float(k2), gp, gq, gdx, gdy, nB, A2, B2);
+        rat += w2 * A2.rgb / max(uSoilM[k2].rgb, vec3(0.02));
+        rgh += w2 * clamp(mix(uSoilP[k2].x, uSoilP[k2].y, wetK) * A2.a / max(uSoilP[k2].z, 0.2), 0.12, 1.);
+        Bm += w2 * B2;
+      }
+      float wgm = w1 + w2, nd = 1. - smoothstep(10., 34., ddt);
+      albedo *= mix(vec3(1.), rat, gsd);
+      rough = mix(rough, rgh + (1. - wgm) * rough, gsd);
+      N = normalize(N + vec3(GNS.x * Bm.x, 0., GNS.y * Bm.y) * (1.1 * nd * gsd));
+      ao *= 1. - 0.22 * Bm.z * nd * gsd;
+      // loose stones on top (pebble beds, gravel): cobbles and pebbles, each a little dome
+      if (gpa > 0.03 && ddt < 28.) {
+        float sh1, sh2; vec2 t1, t2;
+        float c1 = stoneLayer(gp, 0.25, gpa * 0.45, pwg, sh1, t1), c2 = stoneLayer(gp + 3.1, 0.0625, gpa * 0.7, pwg, sh2, t2);
+        float cs = max(c1, c2) * gsd, shd = c1 >= c2 ? sh1 : sh2; vec2 tl = c1 >= c2 ? t1 : t2;
+        albedo = mix(albedo, mix(vec3(0.10, 0.088, 0.075), vec3(0.40, 0.34, 0.26), shd) * (0.72 + 0.5 * (1. - length(tl))), cs);
+        N = normalize(N + vec3(tl.x, 0., tl.y) * 0.9 * cs);
+        rough = mix(rough, 0.8, cs);
+        ao *= 1. - 0.3 * cs * length(tl);
+      }
     }
     // ---- soil field: tyre prints, torn grass, pits, spoil heaps and the bare root zones round trees (lawns and soil only, never pavers)
     float sMix = 0., comp = 0., dep = 0., bare = 0.;
@@ -463,10 +561,17 @@ void main(){
           sc = mix(sc, vec3(0.205, 0.128, 0.066), smoothstep(0.13, 0.19, dd));
           sc = mix(sc, vec3(0.30, 0.235, 0.15), smoothstep(0.32, 0.4, dd));
           sc *= 0.88 + 0.24 * vn2(gp * 0.35 + 41.);                                                  // patchy: the soil is never one colour
+          float wm = smoothstep(0.12, 0.7, moist);                                                   // 0 = dry soil, 1 = soaked: a dry soil stays pale and dusty when it is pressed or dug, only a wet one goes dark
+          if (gk > 0.02) {
+            // Gemini's cut profile of this soil: the strata (his layers, wavy boundaries, cracks, kankar) down the pit wall, 0.6 m of depth over the texture's height
+            int kc = max(int(w1 >= w2 ? i1 : i2) - 1, 0);
+            vec3 side = textureLod(uSoilC, vec3(gp.x + gp.y, clamp(dd / uSoilP[kc].w, 0., 0.999), float(kc)), clamp(log2(max(pwg * 220., 1.)), 0., 6.)).rgb * mix(1., 0.8, wm);
+            sc = mix(sc, side * (0.9 + 0.2 * vn2(gp * 0.35 + 41.)), clamp(gk * 1.4, 0., 1.));
+          }
           vec2 lsl; float lh = soilH(gp, pwg, lsl);
           float nrs = 1. - smoothstep(10., 60., ddt);                                               // lumps and grit fade with distance (they average out, no shimmer)
           float fresh = smoothstep(0.004, 0.025, mnd);                                               // spoil thrown out of the pit: loose, dark, damp lumps
-          float wet = clamp(smoothstep(0.03, 0.2, dep) * 0.75 + fresh * 0.55 + smoothstep(0.1, 0.35, dep) * 0.2, 0., 1.);
+          float wet = clamp(smoothstep(0.03, 0.2, dep) * 0.75 + fresh * 0.55 + smoothstep(0.1, 0.35, dep) * 0.2, 0., 1.) * mix(0.35, 1., smoothstep(0.12, 0.7, moist));
           sc *= mix(0.62, 1.38, lh);                                                                 // crevices dark, lump tops light
           sc = mix(sc, sc * vec3(1.3, 1.22, 1.1), smoothstep(0.55, 0.9, lh) * (1. - wet) * 0.5);     // dried crumb tops
           sc = mix(sc, vec3(0.058, 0.038, 0.026) * (0.65 + 0.7 * lh), fresh * 0.65);
@@ -477,7 +582,7 @@ void main(){
           sc *= 1. - 0.35 * 4. * sMixE * (1. - sMixE);                                               // torn sod edge: dark wet roots where the turf ends
           sMix = sMixE;
           albedo = mix(albedo, sc, sMix);
-          albedo *= 1. - 0.2 * comp * (1. - sMix) - 0.16 * comp * sMix;                              // pressed grass / pressed soil is a little darker
+          albedo *= 1. - (0.2 * comp * (1. - sMix) + 0.16 * comp * sMix) * mix(0.3, 1., wm);         // pressed grass / pressed soil is a little darker, but only a wet soil goes dark (a dry soil's print stays pale: no wet-mud look)
           albedo = mix(albedo, albedo * vec3(0.86, 0.96, 0.72), comp * 0.5 * (1. - sMix));
           N = normalize(N + vec3(-sgr.x, 0., -sgr.y));
           ao *= 1. - 0.6 * smoothstep(0.015, 0.3, dep);

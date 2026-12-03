@@ -9,6 +9,7 @@
 //  Bihar (the first state layer) has its own provinces: the pale silty khadar by the rivers, the black clay of the tal (Barh-Mokama, Kanwar), the red laterite of the south hills and the Kaimur plateau,
 //  the dark wet Terai under Nepal. Rivers add their own sand (rivers.js).
 //  Moisture is a static regional value for now (no rain / water here: the water engine comes later and will move `wet` through setSeason()).
+import { SI, SN } from './soilmap.js';
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const hash2 = (i, j) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -33,7 +34,7 @@ const LATERITE = [0.30, 0.115, 0.055], TALC = [0.07, 0.06, 0.05], PALE = [0.30, 
 const LITTER = [0.07, 0.065, 0.04];
 
 export class Regions {
-  constructor() { this.season = 0; this._f = [0, 0, 0, 0]; }
+  constructor() { this.season = 0; this._f = [0, 0, 0, 0]; this.sw = new Float32Array(SN); this.tone = 1; this.nbv = 0; }
   setSeason(wet) { this.season = wet; }                       // -1 .. +1, added to the moisture of every place (the water engine will drive this)
   // the part of the climate that changes over hundreds of km (monsoon belts, deserts): aridity before the height terms. Cheap to cache per chunk.
   base(lat, lon) {
@@ -54,7 +55,8 @@ export class Regions {
   // ground at a point (a0 = base(lat, lon)). gx, gy: absolute global pixel coordinates (so fields are the same in every frame); e: metres above sea level; ny: slope (1 = flat).
   // res: metres between the samples (0.5 for the soil window, 4 .. 128 for the terrain chunks): detail smaller than that is averaged away, so a far chunk is not speckled.
   // out: [r, g, b (colour, before the lawn shader's own tint), moisture 0..1, cover code 0..1, hard 0/1]
-  at(a0, lat, e, ny, gx, gy, out, res = 0.5) {
+  // kh: how much of the plain is young river alluvium (0 .. 1, from rivers.khadar). Besides the colour this fills this.sw: the weight of each of Gemini's twelve soils here (soilmap.js, sums to <= 1)
+  at(a0, lat, e, ny, gx, gy, out, res = 0.5, kh = 0.4) {
     const lon = gx / 1048576 * 360 - 180;                                  // pixel -> degrees (zoom 12, 256 px tiles)
     let A = a0 + sstep(2800, 4300, e) * 0.35 * (lat > 29 ? 1 : 0.4) - sstep(900, 2200, e) * (1 - sstep(2800, 3600, e)) * 0.18;   // high and dry: Ladakh, Spiti; mid-height mountains catch the rain
     A = clamp(A, 0, 1);
@@ -83,7 +85,7 @@ export class Regions {
     // ---- what covers it
     const cultivable = ny > 0.985 && e < 800 && A < 0.78 && tal < 0.55;       // flat low ground that is not desert or a clay pan: the farmland
     const f = (nf + 1) * 0.5;
-    let cover = COVER.GRASS, g;
+    let cover = COVER.GRASS, g, fdv = null, cvv = -1, ampv = 0, bundv = 0;
     // grass: blades over the soil (drawn as geometry; the ground colour stays the soil). Aridity thins it and thorny scrub fades into bare ground.
     if (A > 0.7) cover = COVER.BARE;                                        // desert: bare cracked loam
     else if (A > 0.5) cover = sstep(0.5, 0.7, A) > 0.5 ? COVER.BARE : COVER.GRASS;
@@ -103,12 +105,34 @@ export class Regions {
       if (bund > 0.01) { c = soil; if (bund > 0.5) cv = COVER.GRASS; }
       const avg = mixc(soil, SOIL.tilled, 0.3);
       c = mixc(c, avg, 0.3);                                                    // fields differ a little in tone, not like painted tiles
-      g = amp < 1 ? mixc(avg, c, amp) : c; cover = amp > 0.35 ? cv : COVER.CROP; m = mm;   // far chunks: the average of a farmland is a crop (the shader mixes the green in with distance)
+      g = amp < 1 ? mixc(avg, c, amp) : c; cover = amp > 0.35 ? cv : COVER.CROP; m = mm;
+      fdv = fd; cvv = cv; ampv = amp; bundv = bund;   // far chunks: the average of a farmland is a crop (the shader mixes the green in with distance)
     } else if (e > 180 && ny > 0.8 && A < 0.5) {
       cover = COVER.GRASS; g = mixc(g, mixc(LITTER, soil, 0.25), sstep(180, 520, e) * 0.7);          // forest floor: leaf litter (brown) over the soil
     }
     // forest belts and meadow with height (the trees themselves come with the forest layer)
     if (A < 0.6) g = mixc(g, mixc(LITTER, soil, 0.2), sstep(1500, 2000, e) * (1 - sstep(3000, 3400, e)) * 0.8);
+    // ---- Gemini's soils: which one lies here (weights; the colour and moisture they give are put together in terrain.js once the rivers have added theirs)
+    const W = this.sw; W.fill(0);
+    const inB = sstep(23.9, 24.5, lat) * (1 - sstep(27.4, 28.0, lat)) * sstep(82.6, 83.4, lon) * (1 - sstep(88.2, 88.9, lon));
+    if (inB > 0.01) {
+      // young river alluvium (khadar, pale silt) near the big rivers, the older brown bhangar terraces and the plateau away from them; the line between them is ragged, never a ruled edge
+      const nK = 0.12 * vnoise(gx * 0.004 + 11, gy * 0.004 - 3) + 0.06 * vnoise(gx * 0.03 + 2, gy * 0.03 + 8);
+      const khW = sstep(0.36, 0.62, kh + nK) * (1 - lat3);
+      const wTal = sstep(0.2, 0.6, tal);
+      let wK = khW * (1 - wTal), wB = (1 - khW) * (1 - wTal), wT = wTal, wP = 0, wD = 0;
+      if (cvv >= 0) {
+        // farmland: a ploughed field is ploughed soil; some standing crop fields (the wetter, lower and river-side ones) are puddled paddy mud; the rest is the plain's own soil. Far away: the average of these.
+        const pad = Math.min(0.9, 0.12 + 0.55 * clamp((m - 0.3) / 0.25, 0, 1) + 0.3 * kh);
+        let fP = 0, fD = 0;
+        const fE = sstep(0.04, 0.085, fdv[3]);                                  // the edge of a field is a smooth ramp over 2 m, not a stair of 0.5 m cells (the bund between fields is the plain's own soil)
+        if (cvv === COVER.PLOUGHED) fP = fE;
+        else if (cvv === COVER.CROP && fdv[1] < pad) fD = fE;
+        const aP = ampv * fP + (1 - ampv) * 0.12, aD = ampv * fD + (1 - ampv) * Math.min(0.16, pad * 0.2), keep = 1 - aP - aD;
+        wK *= keep; wB *= keep; wT *= keep; wP = aP; wD = aD;
+      }
+      W[SI.khadar] = wK * inB; W[SI.bhangar] = wB * inB; W[SI.tal_clay] = wT * inB; W[SI.ploughed] = wP * inB; W[SI.paddy] = wD * inB;
+    }
     // bare rock / scree / snow
     const rockC = mixc([0.2, 0.19, 0.18], [0.26, 0.23, 0.2], (n2 + 1) * 0.5);
     const rockK = Math.max(sstep(4200, 4900, e), steep * 0.95);
@@ -118,7 +142,9 @@ export class Regions {
     g = mixc(g, [0.78, 0.8, 0.83], snow);
     if (snow > 0.5) hard = 1;
     if (rockK > 0.4 || snow > 0.2) { cover = COVER.BARE; m = 0.4; }          // rock / scree / snow: not dry-cracked, not mud
+    { const sk = (1 - rockK) * (1 - Math.min(1, snow * 1.6)); if (sk < 1) for (let i = 0; i < SN; i++) W[i] *= sk; }   // rock and snow are not soil
     this.lastSoil = soil;                                                       // the bare soil colour here (clods thrown by a wheel are this colour, whatever grows on it)
+    this.tone = tone; this.nbv = 0.05 * nb;
     out[0] = g[0] * tone; out[1] = g[1] * tone; out[2] = g[2] * tone;
     out[3] = clamp(m + 0.05 * nb, 0.03, 0.95); out[4] = cover; out[5] = hard;
     return out;

@@ -13,6 +13,7 @@
 //  Method after MudRunner / Spintires (sparse blocks + a deformation texture the GPU samples, wheel footprints stamped as simple primitives, soft near, simple far).
 import { clamp } from '../../core/math.js';
 import { COVER } from '../bharat/regions.js';
+import { PHYS_A, LAYERS, MEAN } from '../bharat/soilmap.js';
 
 export const CELL = 0.125, BLK = 32, NB = 32, N = BLK * NB, WIN = N * CELL, BM = BLK * CELL;
 const PHALF = 18, PQ = 0.25, PY = 0.0045;   // terrain patch: half size, quad size, rest height (the lawn slabs sit here)
@@ -23,6 +24,10 @@ const vnoise = (x, z, s) => { const i = Math.floor(x), j = Math.floor(z), fx = x
 const stoch = (x) => (x + Math.random()) | 0;
 // colours of the soil profile (linear), the same as the ground shader: crust, moist topsoil, clay subsoil, parent material
 const SOIL = [[0.182, 0.097, 0.045], [0.087, 0.038, 0.018], [0.267, 0.121, 0.045], [0.389, 0.241, 0.121]];
+// the older region ground (no designed soil here): the behaviour the game always had
+const DEFP = { coh: 1, clay: 1, loose: 0, dust: 0.7, dig: 1, gripD: 1, gripW: 0.55, mud: 1, swamp: 0.84, comp: 0.3, nm: '' };
+// a clod thrown out of the ground by a wheel: the colour of the layer it came from (Gemini's strata of that soil), a little lighter or darker clod by clod
+const layerCol = (id, dep, k) => { const LY = LAYERS[id - 1]; let a = 0; while (a < LY.length - 1 && dep > LY[a].end) a++; const c = LY[a].col, e = 0.85 + k * 0.3; return [c[0] * e, c[1] * e, c[2] * e]; };
 const GRASS = [0.1, 0.22, 0.05], STRAW = [0.42, 0.34, 0.11], CROPG = [0.12, 0.25, 0.06];
 // rs: the region's own soil colour (regions.js): crust and topsoil clods are that colour, the clay and parent material deeper down keep the profile's colours
 const soilCol = (dep, k, rs) => { const a = dep < 0.05 ? 0 : dep < 0.16 ? 1 : dep < 0.36 ? 2 : 3, e = 0.78 + k * 0.4; if (rs && a < 2) { const f = a === 0 ? 1 : 0.55; return [rs[0] * f * e, rs[1] * f * e, rs[2] * f * e]; } const c = SOIL[a]; return [c[0] * e, c[1] * e, c[2] * e]; };
@@ -43,7 +48,7 @@ export class SoilField {
     this.life = 1;                            // growth speed of torn grass (1 = about four minutes to cover a bare patch)
     this.clock = 0; this.rg = new Set(); this.rgT = new Map(); this.scanI = 0; this._ph = { moist: 0.3, cover: 0.25 };
     this.region = null;                       // grass look of the region [density, height, dryness, crop growth] (Bharat sets it from the ground window under the camera)
-    this._sf = {};
+    this._sf = {}; this._pp = { coh: 1, clay: 1, loose: 0, dust: 0.7, dig: 1, gripD: 1, gripW: 0.55, mud: 1, swamp: 0.84, comp: 0.3, nm: '', id: 0 };
     this.dug = 0;      // cells dug so far (debug)
     this.spots = new Map();
     for (const t of trees) { const k = Math.floor(t.x / BM) + ':' + Math.floor(t.z / BM); (this.spots.get(k) || this.spots.set(k, []).get(k)).push({ x: t.x, z: t.z, r0: t.r0, ph: hash(Math.round(t.x * 10), Math.round(t.z * 10), 3) * 6.283 }); }
@@ -207,30 +212,49 @@ export class SoilField {
 
   // ---------------------------------------------------------------- the real ground under a point: what it is and how a tyre behaves on it (EdgeSoil's physics)
   //  moisture m (static regional value for now), cover (lawn / bare / ploughed / crop), compaction from the tyre prints. Water is not modelled here: it comes later through setSeason().
+  // The ground under a tyre is Gemini's soil (the window's ids: the two strongest soils and the share of the second): each soil has its own hardness (his compaction), moisture (his default, moved by the season),
+  // what it is made of (clay turns to soup when wet, sand does not, a hard-packed path barely sinks) and so its own sinking, grip, rolling resistance, dust, mud and how easily a spinning wheel tears turf or digs.
+  // A DRY soil does not tear its grass (tearK ~ 0) and throws dust, never mud; only a wet one tears, digs and throws mud.
+  _blend(s1, s2, sb, pp) {
+    const A = s1 > 0 ? PHYS_A[s1 - 1] : DEFP, B = s2 > 0 ? PHYS_A[s2 - 1] : DEFP, t = s1 === s2 ? 0 : sb;
+    pp.coh = A.coh + (B.coh - A.coh) * t; pp.clay = A.clay + (B.clay - A.clay) * t; pp.loose = A.loose + (B.loose - A.loose) * t; pp.dust = A.dust + (B.dust - A.dust) * t; pp.dig = A.dig + (B.dig - A.dig) * t;
+    pp.gripD = A.gripD + (B.gripD - A.gripD) * t; pp.gripW = A.gripW + (B.gripW - A.gripW) * t; pp.mud = A.mud + (B.mud - A.mud) * t; pp.comp = A.comp + (B.comp - A.comp) * t;
+    const D = t < 0.5 ? A : B; pp.swamp = D.swamp; pp.nm = D.nm; pp.id = t < 0.5 ? s1 : s2;
+    return pp;
+  }
   surfaceAt(x, z, Fn, speed, slip, out) {
     const o = out || {};
-    let m = 0.3, cov = COVER.GRASS;
+    let m = 0.3, cov = COVER.GRASS, s1 = 0, s2 = 0, sb = 0, stone = 0;
     const L = this.legacy, inLeg = L && L.on && x > L.plateau[0] && x < L.plateau[2] && z > L.plateau[1] && z < L.plateau[3];
     let hard = 0;
-    if (!inLeg && this.win && this.win.at(x, z, this._ph)) { m = this._ph.moist; cov = this._ph.cover; hard = this._ph.hard || 0; }
+    if (!inLeg && this.win && this.win.at(x, z, this._ph)) { const ph = this._ph; m = ph.moist; cov = ph.cover; hard = ph.hard || 0; s1 = ph.s1 | 0; s2 = ph.s2 | 0; sb = ph.sb || 0; stone = ph.stone || 0; }
     if (hard) {   // bare rock / scree (1) or snow and ice (2): no sinking, no dust, no mud
       o.sink = 0.003; o.grip = hard === 2 ? 0.42 : 1; o.rr = hard === 2 ? 1.5 : 1; o.dust = 0; o.mud = 0; o.m = m; o.cover = 0; o.daldal = false; o.grassy = false; o.name = hard === 2 ? 'Snow and ice' : 'Bare rock';
+      o.tearK = 0; o.dig = 0; o.id = 0; o.dustCol = null;
       return o;
     }
     let comp = 0; { const oo = this._off(Math.floor(x / CELL), Math.floor(z / CELL)); if (oo >= 0) comp = this.data[oo + 2] / 255; }
     const till = cov > 0.4 && cov < 0.62 ? 1 : 0, grassy = cov > 0.1 && cov < 0.4 || cov > 0.62;
-    const dal = clamp((m - 0.84) * 3, 0, 1), root = (grassy ? 0.5 : 0) * 0.42 * (1 - slip * 0.85);
-    const soft = Math.max(0.08, 0.24 + m * m * 0.95 + till * 0.45 + dal * 1.45 - root - comp * 0.18);
+    const pp = this._blend(s1, s2, sb, this._pp), gem = pp.id > 0;
+    const dal = clamp((m - pp.swamp) * 3.5, 0, 1), root = (grassy ? 0.5 : 0) * 0.42 * (1 - slip * 0.85);
+    const dryF = 1 - clamp((m - 0.08) / 0.42, 0, 1), wetK = clamp((m - 0.2) / 0.6, 0, 1);
+    const soft = Math.max(0.08, 0.24 + m * m * 0.95 * pp.clay + till * 0.45 + dal * 1.45 - root - comp * 0.18 + (pp.loose > 0 ? pp.loose * dryF : pp.loose));
     const kg = (Fn || 3500) / 9.81;
     o.sink = clamp((kg / 420) * 0.038 * soft, 0.003, dal > 0.45 ? 0.118 : 0.068);
-    const grip = clamp(0.88 - Math.max(0, m - 0.35) * 0.72 - dal * 0.45, 0.1, 0.92);
+    const grip = clamp((pp.gripD + (pp.gripW - pp.gripD) * wetK) * 0.88 - dal * 0.3, 0.1, 0.95);
     o.grip = grip / 0.88;                                                         // 1 = dry firm ground, lower when wet
-    o.rr = 1 + o.sink * 26 + till * 0.5 + Math.max(0, m - 0.55) * 1.2 + dal * 3.6;   // rolling resistance factor
+    o.rr = 1 + o.sink * 26 + till * 0.5 + Math.max(0, m - 0.55) * 1.2 * pp.clay + dal * 3.6;   // rolling resistance factor
     const sf = Math.min(1, (speed || 0) / 2.2);
-    o.dust = (!grassy && m < 0.32) ? Math.pow(1 - m / 0.32, 1.35) * (sf + slip * 0.7) : 0;
-    o.mud = m > 0.48 ? Math.min(1.6, ((m - 0.48) / 0.42) * (sf * 1.15 + slip * 0.95)) : 0;
+    o.dust = pp.dust * Math.pow(dryF, 1.35) * (sf + slip * 0.7) * (grassy ? 0.35 : 1);
+    o.mud = m > 0.48 ? Math.min(1.6, ((m - 0.48) / 0.42) * (sf * 1.15 + slip * 0.95) * pp.mud) : 0;
+    const wk = clamp((m - 0.12) / 0.38, 0, 1.4);
+    o.tearK = Math.max(0.01, wk * wk * wk) * (1 - 0.55 * pp.comp * (1 - clamp(m * 1.5, 0, 1)));              // how easily wheel spin tears turf off: dry soil holds its grass, wet soil lets go
+    o.dig = pp.dig * (1 + (clamp(0.1 + (m - 0.1) * 2.3, 0.1, 1.3) - 1) * pp.coh);                      // a dry crust resists a spinning wheel (cohesive soils), loose sand and tilled soil give at once, a wet soil is soup
+    o.digBase = pp.dig; o.id = pp.id; o.stone = stone;
     o.m = m; o.cover = cov; o.daldal = dal > 0.45; o.grassy = !!grassy;
-    o.name = dal > 0.45 ? 'Daldal (swamp)' : m > 0.65 ? 'Keechar (mud)' : grassy && cov < 0.4 ? 'Grassy turf' : till ? 'Kheti furrow' : cov > 0.62 ? 'Standing crop' : m > 0.32 ? 'Moist loam' : m < 0.14 ? 'Dry cracked loam' : 'Alluvial loam';
+    if (gem) { const c = MEAN[pp.id - 1]; o.dustCol = [Math.min(0.9, c[0] * 1.3 + 0.05), Math.min(0.9, c[1] * 1.3 + 0.05), Math.min(0.9, c[2] * 1.3 + 0.05)]; } else o.dustCol = null;
+    o.name = dal > 0.45 ? 'Daldal (swamp)' : gem ? pp.nm + (m > 0.65 ? ' (soaked)' : m < 0.12 ? ' (dry)' : '') + (grassy && cov < 0.4 ? ' with grass' : till ? ' (furrows)' : cov > 0.62 ? ' (standing crop)' : '')
+      : m > 0.65 ? 'Keechar (mud)' : grassy && cov < 0.4 ? 'Grassy turf' : till ? 'Kheti furrow' : cov > 0.62 ? 'Standing crop' : m > 0.32 ? 'Moist loam' : m < 0.14 ? 'Dry cracked loam' : 'Alluvial loam';
     return o;
   }
   // torn grass grows back by itself (and so does the grass on a block that was away while it grew)
@@ -359,7 +383,7 @@ export class SoilField {
     const firm = 0.65 + 0.8 * vnoise(x * 0.17, z * 0.17, 2);
     const d0 = (0.004 + 0.016 * lk) * firm * clamp(1.25 - spd / 30, 0.4, 1) * clamp(sf.sink / 0.026, 0.35, 4.5) / DIG;           // rolling rut: 1 - 2 cm on firm ground, 5 - 9 cm in keechar, deeper in daldal
     const c0 = Math.min(255, 130 + 90 * lk);
-    const spin = vs > 1.2, tear = clamp((vs - 0.8) * 0.9, 0, 6) * dt / steps * 255, digRate = spin ? 0.0075 * Math.min(vs, 20) * lk * dt / steps / DIG : 0;
+    const spin = vs > 1.2, tear = clamp((vs - 0.8) * 0.9, 0, 6) * sf.tearK * dt / steps * 255, digRate = spin ? 0.0075 * Math.min(vs, 20) * lk * sf.dig * dt / steps / DIG : 0;   // dry soil holds its turf (tearK ~ 0); how easily a soil digs is its own (dig)
     let vol = 0;
     for (let s = 1; s <= steps; s++) {
       const cx = sx0 + dx * s / steps, cz = sz0 + dz * s / steps, rr = hw + 0.16;
@@ -373,7 +397,7 @@ export class SoilField {
         const cT = c0 * wq; if (d[o + 2] < cT) d[o + 2] = Math.round(cT);
         if (spin) {
           d[o + 1] = Math.min(255, d[o + 1] + stoch(tear * wq));
-          const gk = d[o + 1] > 170 ? 1 : 0;                                          // the sod has to go first, then the soil comes out
+          const gk = (!sf.grassy || d[o + 1] > 170) ? 1 : 0;                           // where turf grows the sod has to go first, then the soil comes out; bare ground, sand and fields dig at once
           if (gk && d[o] < 255) { const inc = stoch(digRate * wq / (1 + d[o] * DIG / 0.3)); d[o] = Math.min(255, d[o] + inc); vol += inc * DIG * CELL * CELL; this.dug += inc; }
         }
         this._mark(i, j);
@@ -385,11 +409,11 @@ export class SoilField {
       // dry ground: dust rolls up behind the tyre in proportion to speed and slip; wet ground: mud flicks off it
       if (sf.dust > 0.08 && spd > 1.5) {
         let nd = sf.dust * Math.min(1, spd / 9) * (0.45 + 0.5 * Math.min(1, vs / 6)) * dt * 60 * (player ? 1 : 0.5) * 0.9; nd = (nd | 0) + (Math.random() < nd % 1 ? 1 : 0);
-        for (let k = 0; k < nd; k++) fxs.dust([x + (Math.random() - 0.5) * hw, gy + 0.12, z + (Math.random() - 0.5) * 0.2], [bv[0] * 0.25 + (Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 1.4, bv[2] * 0.25 + (Math.random() - 0.5) * 1.2], Math.min(1, sf.dust * 0.9 + 0.1));
+        for (let k = 0; k < nd; k++) fxs.dust([x + (Math.random() - 0.5) * hw, gy + 0.12, z + (Math.random() - 0.5) * 0.2], [bv[0] * 0.25 + (Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 1.4, bv[2] * 0.25 + (Math.random() - 0.5) * 1.2], Math.min(1, sf.dust * 0.9 + 0.1), sf.dustCol);
       }
       if (sf.mud > 0.08 && spd > 2) {
         let nm = Math.min(3, sf.mud * 1.3 * Math.min(1, vs / 3 + 0.25) * dt * 60 * (player ? 1 : 0.5) * 0.5); nm = (nm | 0) + (Math.random() < nm % 1 ? 1 : 0);
-        const mc = [0.1 + 0.04 * Math.random(), 0.065, 0.035];
+        const mc = sf.id > 0 ? layerCol(sf.id, 0.02, Math.random()).map((v) => v * 0.55) : [0.1 + 0.04 * Math.random(), 0.065, 0.035];   // flicked mud: the soil's own colour, darkened by the water in it
         for (let k = 0; k < nm; k++) fxs.clod([x + (Math.random() - 0.5) * hw * 1.4, gy + 0.08, z + (Math.random() - 0.5) * 0.2], [bv[0] * 0.5 - fx * (1 + Math.random() * Math.min(4, spd * 0.18)) + (Math.random() - 0.5) * 1.4, 1.2 + Math.random() * Math.min(3.5, 0.1 * spd + 0.8), bv[2] * 0.5 - fz * (1 + Math.random() * Math.min(4, spd * 0.18)) + (Math.random() - 0.5) * 1.4], mc);
       }
     }
@@ -400,14 +424,14 @@ export class SoilField {
     if (!fxs || fxs.ps.length > 1900) return;
     let n = Math.min(5, vs * 0.1 * lk * dt * 60 * (player ? 1 : 0.5)); n = (n | 0) + (Math.random() < n % 1 ? 1 : 0);
     const rs = this.T && this.T.soilColourAt ? this.T.soilColourAt(x, z).slice() : null;
-    const st = this.stateAt(x, z), grassy = sf.grassy && st[1] < 0.55;     // tufts only fly where grass really grows (never green bits off bare dry soil)
+    const st = this.stateAt(x, z), grassy = sf.grassy && st[1] < 0.55 && sf.tearK > 0.3;     // tufts only fly where grass really grows (never green bits off bare dry soil)
     for (let k = 0; k < n; k++) {
       const sp = 0.8 + Math.random() * 0.22 * vs, vy = 1.6 + Math.random() * Math.min(5.5, 0.2 * vs + 1);
       const v = [bv[0] * 0.6 + ux * sp + (Math.random() - 0.5) * 1.8 + lx * (Math.random() - 0.5), vy, bv[2] * 0.6 + uz * sp + (Math.random() - 0.5) * 1.8 + lz * (Math.random() - 0.5)];
       const p = [x + (Math.random() - 0.5) * hw * 1.6, gy + 0.06, z + (Math.random() - 0.5) * 0.2];
       if (grassy && Math.random() < 0.6) fxs.tuft(p, v, sf.cover > 0.9 ? STRAW : sf.cover > 0.62 ? CROPG : GRASS);
-      else fxs.clod(p, v, soilCol(st[0] + Math.random() * 0.03, Math.random(), rs));
+      else fxs.clod(p, v, sf.id > 0 ? layerCol(sf.id, st[0] + Math.random() * 0.03, Math.random()) : soilCol(st[0] + Math.random() * 0.03, Math.random(), rs));
     }
-    if (!grassy && vs > 4 && Math.random() < 0.07 * dt * 60) fxs.smoke([x, gy + 0.1, z], [bv[0] * 0.3 + ux * 0.8, 0.5, bv[2] * 0.3 + uz * 0.8], 0.35 + 0.05 * Math.min(vs, 10), 1.4, [0.5, 0.4, 0.3], 0.07);   // only a thin brown dust from dry bare soil, never tyre smoke
+    if (!grassy && vs > 4 && Math.random() < 0.07 * dt * 60) fxs.smoke([x, gy + 0.1, z], [bv[0] * 0.3 + ux * 0.8, 0.5, bv[2] * 0.3 + uz * 0.8], 0.35 + 0.05 * Math.min(vs, 10), 1.4, sf.dustCol || [0.5, 0.4, 0.3], 0.07);   // only a thin brown dust from dry bare soil, never tyre smoke
   }
 }

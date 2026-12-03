@@ -7,14 +7,16 @@
 //   W and D are estimates from the river type (not survey data): the numbers are in bihardata.js and shown in the Bharat panel next to each river.
 import { toTile, fromTile } from './geo.js';
 import { vnoise } from './regions.js';
+import { SI, SN } from './soilmap.js';
 import { RIVER_TABLE, BAKED, BIHAR_BBOX, BIHAR_OUTLINE, REACHES } from './bihardata.js';
 
-const Z = 12, MPP = 34.3, CS = 512, LIM = 22000;       // zoom of the pixel grid, ground metres per pixel (Bihar), grid cell (m), only rivers within 22 km of the frame origin are used
+const Z = 12, MPP = 34.3, CS = 512, LIM = 22000, KC = 256;       // zoom of the pixel grid, ground metres per pixel (Bihar), grid cell (m), only rivers within 22 km of the frame origin are used
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const hstr = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
 const SILT = [0.17, 0.14, 0.1], SAND = [0.42, 0.37, 0.28];
+const HIMAL = { gandak: 1, kosi: 1, bagmati: 1, kamla: 1, mahananda: 1, ghaghara: 1, burhigandak: 0.6 };     // rivers that come straight down from the Himalaya carry gravel and stones
 const WL = 0.4;          // the dry-season water surface lies this share of the bankfull depth D below the bank top (bank height 0.4 D, water 0.6 D at the pools); the water engine reads it
 
 // names the real map uses for each river (lower case)
@@ -145,7 +147,7 @@ export class Rivers {
   constructor(T) {
     this.T = T; this.rivers = []; this.on = false; this.source = 'none'; this.status = 'not loaded'; this.onChange = null;
     this.grid = new Map(); this.nSeg = 0; this.cells = 0;
-    this._c = { x: NaN, z: NaN, depth: 0, k: 0, belt: 0, ri: -1, a: 9, dr: 0, W: 0, D: 0, bk: 0 };
+    this.tone = 1; this._c = { x: NaN, z: NaN, depth: 0, k: 0, belt: 0, ri: -1, a: 9, dr: 0, W: 0, D: 0, bk: 0 };
     this._bd = new Float64Array(0); this._bs = new Int32Array(0); this._bt = new Float64Array(0); this._tt = new Int32Array(0);
     this.useBaked();
   }
@@ -284,6 +286,41 @@ export class Rivers {
       }
     });
     this.S = { SX0, SZ0, SX1, SZ1, RIV, CUM, LN, W0, W1, D0, D1 }; this.nSeg = k; this.cells = grid.size; this.on = k > 0;
+    this._khadar(k);
+  }
+  // KHADAR: how near the ground is to a big river (0 .. 1), on a coarse 256 m grid. Every river has a flood-plain reach (about half a kilometre plus its own width, up to 5 km for the Ganga); inside it the plain is young pale
+  // river silt (khadar), outside it the older brown bhangar. The grid holds "reach minus distance" (max over the rivers) and is filled by a two-pass chamfer sweep: cheap, and it only runs when the frame changes.
+  _khadar(nSeg) {
+    const n = Math.ceil(2 * LIM / KC), K = new Float32Array(n * n).fill(-1e9), S = this.S;
+    for (let s = 0; s < nSeg; s++) {
+      const x0 = S.SX0[s], z0 = S.SZ0[s], x1 = S.SX1[s], z1 = S.SZ1[s], R = clamp(500 + 0.9 * Math.max(S.W0[s], S.W1[s]), 500, 5200), len = Math.hypot(x1 - x0, z1 - z0), st = Math.max(1, Math.ceil(len / (KC * 0.5)));
+      for (let q = 0; q <= st; q++) {
+        const ci = Math.floor((x0 + (x1 - x0) * q / st + LIM) / KC), cj = Math.floor((z0 + (z1 - z0) * q / st + LIM) / KC);
+        if (ci >= 0 && ci < n && cj >= 0 && cj < n && K[cj * n + ci] < R) K[cj * n + ci] = R;
+      }
+    }
+    const D1 = KC, D2 = KC * 1.4142;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const o = j * n + i; let v = K[o];
+      if (i > 0 && K[o - 1] - D1 > v) v = K[o - 1] - D1;
+      if (j > 0) { if (K[o - n] - D1 > v) v = K[o - n] - D1; if (i > 0 && K[o - n - 1] - D2 > v) v = K[o - n - 1] - D2; if (i < n - 1 && K[o - n + 1] - D2 > v) v = K[o - n + 1] - D2; }
+      K[o] = v;
+    }
+    for (let j = n - 1; j >= 0; j--) for (let i = n - 1; i >= 0; i--) {
+      const o = j * n + i; let v = K[o];
+      if (i < n - 1 && K[o + 1] - D1 > v) v = K[o + 1] - D1;
+      if (j < n - 1) { if (K[o + n] - D1 > v) v = K[o + n] - D1; if (i < n - 1 && K[o + n + 1] - D2 > v) v = K[o + n + 1] - D2; if (i > 0 && K[o + n - 1] - D2 > v) v = K[o + n - 1] - D2; }
+      K[o] = v;
+    }
+    this.KH = K; this.KN = n;
+  }
+  // 0 .. 1: young river alluvium (khadar) share of the plain here. Without rivers (or outside the grid) a middling 0.4: neither.
+  khadar(x, z) {
+    const K = this.KH; if (!K || !this.on) return 0.4;
+    const n = this.KN, u = (x + LIM) / KC - 0.5, v = (z + LIM) / KC - 0.5, i = Math.floor(u), j = Math.floor(v);
+    if (i < 0 || j < 0 || i >= n - 1 || j >= n - 1) return 0.4;
+    const fu = u - i, fv = v - j, o = j * n + i, a = K[o], b = K[o + 1], c = K[o + n], d = K[o + n + 1];
+    return clamp(((a + (b - a) * fu) * (1 - fv) + (c + (d - c) * fu) * fv) / 800, 0, 1);
   }
   // ---------------------------------------------------------------- the channel at a point of the frame: {depth (m below the surface), k (sand / bed colour weight), ri (river index), a (|distance from the thalweg| / half width), dr (depth / D)}
   eval(x, z) {
@@ -350,21 +387,39 @@ export class Rivers {
     return c;
   }
   depth(x, z) { return this.on ? this.eval(x, z).depth : 0; }
-  // the ground colour of the channel (sand bars pale and dry, deep parts darker and damp, silt rivers greyer). out: [r, g, b, moisture, cover, hard]
-  ground(x, z, out) {
-    if (!this.on) return;
-    const c = this.eval(x, z); if (c.belt < 0.01) return;
-    const rv = this.rivers[c.ri], X = this.ox + x * this.kx, Zc = this.oz + z * this.kz, vv = 0.92 + 0.1 * vnoise(X * 0.6 + 3, Zc * 0.6 - 4) + 0.06 * vnoise(X * 0.07, Zc * 0.07);
-    // beside the channel: pale river silt / sand on the flood plain, fading out (the big sand-bed rivers carry most of it)
-    const bk = (c.belt - c.k > 0 ? c.belt - c.k : 0) * (0.18 + 0.42 * rv.sand) * clamp(c.W / 400, 0.2, 1);
-    if (bk > 0.004) { const sc = mixc(SILT, SAND, rv.sand * 0.8); out[0] += (sc[0] * vv * 1.15 - out[0]) * bk; out[1] += (sc[1] * vv * 1.15 - out[1]) * bk; out[2] += (sc[2] * vv * 1.15 - out[2]) * bk; }
-    if (c.k < 0.01) return;
-    const wet = clamp(c.dr * 1.3 - 0.08, 0, 1);                                                       // pools: the bed is damp, dark, grey; shoals and bars: pale and dry (so the depth shows in the colour, even across a 6 km channel)
-    const base = mixc(SILT, SAND, rv.sand), col = mixc(base, [base[0] * 0.36, base[1] * 0.37, base[2] * 0.4], wet * 0.92), k = c.k;
-    const bb = 1 + 0.2 * 4 * c.bk * (1 - c.bk); col[0] *= bb; col[1] *= bb; col[2] *= bb;                     // the cut bank face: a little paler and drier than the bed below it
-    out[0] += (col[0] * vv - out[0]) * k; out[1] += (col[1] * vv - out[1]) * k; out[2] += (col[2] * vv - out[2]) * k;
-    out[3] += (0.28 + 0.3 * wet - out[3]) * k;
-    if (k > 0.3) { out[4] = 0; out[5] = 0; }
+  // THE GROUND OF A CHANNEL, as Gemini's soils. Writes the soil weights of the river (sum = how much of the ground the river decides) into W, the moisture the bed has into out[3], and bare / not hard into out[4], out[5].
+  //   Across the channel: the cut BANK FACE (river_bank) on the slope; on the bed by height above the dry-season water: dry sand on the bars and high bed, damp sand on the margin of the water, below the waterline wet silt mud
+  //   (silty rivers) or pebble-sand bed (sandy rivers; stones and gravel in patches, more in the rivers that come down from the Himalaya), flood mud (drying) on the dry bed of silty rivers, and flood silt on the strip beside the bank.
+  //   Returns the share of the ground that is river (0 = none: leave the land alone) and sets this.tone (a large-scale colour variation, as the land has).
+  ground(x, z, out, W) {
+    this.tone = 1;
+    if (!this.on) return 0;
+    const c = this.eval(x, z); if (c.belt < 0.01) return 0;
+    const rv = this.rivers[c.ri], X = this.ox + x * this.kx, Zc = this.oz + z * this.kz, s = rv.sand;
+    this.tone = 0.92 + 0.1 * vnoise(X * 0.6 + 3, Zc * 0.6 - 4) + 0.06 * vnoise(X * 0.07, Zc * 0.07);
+    const kIn = c.k, strip = (c.belt - c.k > 0 ? c.belt - c.k : 0) * (0.3 + 0.55 * (1 - s * 0.5)) * clamp(c.W / 300, 0.35, 1);
+    const cr = Math.min(1, kIn + strip); if (cr < 0.004) return 0;
+    const wr = this._wr || (this._wr = new Float32Array(SN)); wr.fill(0);
+    let raw = 0;
+    if (kIn > 0.004) {
+      const rel = c.D > 0 ? Math.max(0, c.depth) / (c.D * WL) : 0;                                        // 1 = the dry-season water surface; below 1 the bed is dry, above 1 it is under water
+      const face = clamp(4 * c.bk * (1 - c.bk) * 1.35, 0, 1), bed = 1 - face;
+      const wSub = sstep(0.95, 1.3, rel), wDamp = sstep(0.5, 0.85, rel) * (1 - wSub), wDry = 1 - sstep(0.5, 0.85, rel);
+      const gp = 0.5 + 0.5 * vnoise(X * 0.045 + 5, Zc * 0.045 - 1), G = clamp((HIMAL[rv.id] ? 0.75 : rv.id === 'son' ? 0.45 : 0.22) + 0.35 * (vnoise(X * 0.004, Zc * 0.004) - 0.1), 0, 1) * sstep(0.42, 0.68, gp);
+      wr[SI.river_bank] += kIn * face;
+      wr[SI.dry_sand] += kIn * bed * wDry * s * (1 - 0.6 * G);
+      wr[SI.pebble_bed] += kIn * bed * (wDry * s * 0.6 * G + wDamp * s * G * 0.8 + wSub * s * G);
+      wr[SI.flood_mud] += kIn * bed * wDry * (1 - s);
+      wr[SI.damp_sand] += kIn * bed * (wDamp * s * (1 - 0.8 * G) + wSub * s * (1 - G) * 0.6);
+      wr[SI.waterline_mud] += kIn * bed * (wDamp * (1 - s) + wSub * (1 - s) + wSub * s * (1 - G) * 0.4);
+    }
+    if (strip > 0.004) { wr[SI.flood_mud] += strip * 0.8; wr[SI.khadar] += strip * 0.2; }
+    for (let i = 0; i < SN; i++) raw += wr[i];
+    if (raw < 1e-5) return 0;
+    const k = cr / raw;
+    for (let i = 0; i < SN; i++) W[i] = W[i] * (1 - cr) + wr[i] * k;
+    if (kIn > 0.3) { out[4] = 0; out[5] = 0; }                                                          // the bed is bare, never grass or crop, never rock
+    return cr;
   }
   // what a point is in terms of rivers (HUD): { name, hi, depth, dist, inChannel, W, D } or null
   at(x, z) {
