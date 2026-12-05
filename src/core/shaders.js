@@ -428,7 +428,7 @@ void main(){
         gbase = tq.rgb * tq.rgb;
         float code = floor(tq.a * 255. + 0.5), ci = floor(code / 50.);
         cov = ci * 0.25; moist = (code - ci * 50.) / 49.;
-        if (code > 253.5) { cov = 0.; moist = 0.4; }      // 254 / 255: bare rock / snow (hard ground)
+        if (code > 252.5) { cov = 0.; moist = 0.4; }      // 253 asphalt / 254 bare rock / 255 snow (hard ground)
       }
       fl = 2.;      // the terrain ground is ALWAYS soil (EdgeSoil): lumps, cracks, furrows, its own real colour. Grass and crops are blades drawn on top of it (grass shader), never green paint on the ground
     }

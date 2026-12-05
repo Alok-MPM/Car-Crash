@@ -7,6 +7,7 @@ import { Dem } from '../engines/bharat/dem.js';
 import { BIHAR_OUTLINE, BIHAR_BBOX } from '../engines/bharat/bihardata.js';
 import { toTile } from '../engines/bharat/geo.js';
 import { BiharMap, tint } from './biharmap.js';
+import { ZONE } from '../engines/bharat/routes.js';
 
 const D2R = Math.PI / 180, MN = 110900;                 // metres per degree of latitude (about 26 N)
 const ZOOMS = [2, 10, 45, 0];                           // kilometres across the map; 0 = the whole of Bihar
@@ -52,7 +53,7 @@ export function initMiniMap({ bharat, getView, hud, openMap }) {
   const cv = wrap.querySelector('canvas'), loc = wrap.querySelector('#bhMiniLoc'), btn = wrap.querySelector('#bhMiniBtn'), ctx = cv.getContext('2d');
   let zi = 2; try { const v = parseInt(localStorage.getItem('cy_mm'), 10); if (v >= 0 && v < ZOOMS.length) zi = v; } catch (e) { /* storage may be blocked */ }
   const dems = {}, demFor = (z) => dems[z] || (dems[z] = new Dem({ zoom: z, maxTiles: 44, maxActive: 4 }));
-  let rel = null, job = null, acc = 0, askT = 0, nearT = 0, near = '', shown = false, bm = null, bmNote = '', lines = [], linesT = -99, linesKey = '', clock = 0;
+  let hwPoly = null, rel = null, job = null, acc = 0, askT = 0, nearT = 0, near = '', shown = false, bm = null, bmNote = '', lines = [], linesT = -99, linesKey = '', clock = 0;
 
   // ---- relief window, built a few rows per frame
   function startJob(d, z, lat, lon, span) {
@@ -136,6 +137,14 @@ export function initMiniMap({ bharat, getView, hud, openMap }) {
       const bb = r.bb; if (bb[1] < vLat - dLat || bb[0] > vLat + dLat || bb[3] < vLon - dLon || bb[2] > vLon + dLon) continue;
       ctx.beginPath(); for (let i = 0; i < r.l.length; i++) { const q = P(r.l[i][0], r.l[i][1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }
       ctx.lineWidth = clamp(r.W * k / u, 1.1, 5) * u * (span ? 1 : 0.7); ctx.stroke();
+    }
+    // the home zone (solid 3 km core, dashed 12 km ring) and the test highway
+    { const zc = P(ZONE.lat, ZONE.lon); ctx.save(); ctx.lineWidth = 1.6 * u; ctx.strokeStyle = '#ff9d2e'; ctx.setLineDash([4 * u, 3 * u]); ctx.beginPath(); ctx.arc(zc[0], zc[1], ZONE.r2 * k, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,157,46,.2)'; ctx.lineWidth = 2 * u; ctx.beginPath(); ctx.arc(zc[0], zc[1], Math.max(2.5 * u, ZONE.r1 * k), 0, 7); ctx.fill(); ctx.stroke(); ctx.restore(); }
+    if (bharat.hw) {
+      if (!hwPoly) hwPoly = bharat.hw.polyline(200);
+      ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.beginPath(); for (let i = 0; i < hwPoly.length; i++) { const q = P(hwPoly[i][0], hwPoly[i][1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }
+      const hwW = span ? clamp(19 * k, 2.2 * u, 7 * u) : 2.6 * u; ctx.lineWidth = hwW + 2.2 * u; ctx.strokeStyle = 'rgba(8,10,14,.85)'; ctx.stroke(); ctx.lineWidth = hwW; ctx.strokeStyle = '#ffd23a'; ctx.stroke(); ctx.restore();
     }
     // towns: dot + label, labels never overlap
     const placed = [], fs = 8.5 * u; ctx.font = `700 ${fs}px system-ui,sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';

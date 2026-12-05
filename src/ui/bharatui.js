@@ -5,6 +5,8 @@ import { KNOWN, PLACES, HOME, LEGACY, inBihar } from '../engines/bharat/bharat.j
 import { BRIDGES } from '../engines/bharat/bihardata.js';
 import { BiharMap } from './biharmap.js';
 import { initMiniMap } from './minimap.js';
+import { initTripCalc } from './tripcalc.js';
+import { ZONE } from '../engines/bharat/routes.js';
 
 const CSS = `
 #bhHud{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(46px + var(--sab,0px));z-index:6;pointer-events:none;display:none;padding:5px 12px;background:rgba(10,11,13,.66);border:1px solid rgba(255,255,255,.1);border-radius:20px;font:600 12.5px/1.25 system-ui,sans-serif;letter-spacing:.02em;color:#eceef1;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis}
@@ -37,7 +39,7 @@ export function initBharatUI({ bharat, getPlayer, getView, toast, $, inMenu }) {
   const btn = document.createElement('button'); btn.id = 'bBharat'; btn.textContent = 'Bharat';
   const tb = $('topbtns'); if (tb) tb.appendChild(btn);
   const sh = document.createElement('div'); sh.id = 'bhSheet'; document.body.appendChild(sh);
-  let open = false, t = 0, map = null, mapBase = null, mapT = 0;
+  let open = false, t = 0, map = null, mapBase = null, mapT = 0, hwPoly = null;
 
   const stats = () => { const s = bharat.stats(); return `status      ${bharat.status}${bharat.on ? (bharat.atHome ? ' (home frame, old proving ground present)' : ' (away from home)') : ''}\nheight tiles  loaded ${s.tilesLoaded}   failed ${s.tilesFailed}   asked ${s.tilesReq}\nterrain     chunks ${s.chunks}   visible ${s.leaves}   built ${s.built}   ${s.pending ? 'building...' : 'complete'}\nre-centres  ${s.rebases}   ground cells ${s.win}`; };
   function render() {
@@ -76,7 +78,7 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
   function mapOverlay() {
     if (!map) return;
     const p = getPlayer(), g = p ? bharat.geo(p.body.pos[0], p.body.pos[1], p.body.pos[2]) : null;
-    map.draw({ lines: bharat.rivers.lines(), places: PLACES, player: g && bharat.on ? g : null, tapNote: map.base ? 'tap = stand there' : '' });
+    map.draw({ lines: bharat.rivers.lines(), places: PLACES, player: g && bharat.on ? g : null, tapNote: map.base ? 'tap = stand there' : '', zone: ZONE, hw: { poly: hwPoly || (hwPoly = bharat.hw.polyline(250)), name: bharat.hw.name } });
   }
   function startMap() {
     const cv = sh.querySelector('#bhMap'), note = sh.querySelector('#bhMapNote'); if (!cv) return;
@@ -96,8 +98,10 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
   btn.addEventListener('click', (e) => e.stopPropagation());
 
   const mini = getView ? initMiniMap({ bharat, getView, hud: $('hud'), openMap: () => { open ? close() : show(); } }) : null;
+  const calc = initTripCalc({ bharat, getPlayer, inMenu, toast });
   function tick(dt) {
     if (mini) mini.tick(dt);
+    calc.tick(dt);
     t -= dt; if (t > 0) return; t = 0.2;
     const p = getPlayer(); if (!p) return;
     const b = p.body.pos, g = bharat.geo(b[0], b[1], b[2]);
@@ -114,5 +118,5 @@ ${bharat.on ? '' : '<p class="note bad">Height data is not available right now (
       mapT -= 0.2; if (mapT <= 0) { mapT = 1; mapOverlay(); }
     }
   }
-  return { tick, show, close };
+  return { tick, show, close, calc };
 }

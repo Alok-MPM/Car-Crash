@@ -53,7 +53,7 @@ export class BiharMap {
     cx.putImageData(img, 0, 0); this.base = cv; this.loading = false; if (onMsg) onMsg('');
   }
   // everything on top: outline, rivers + names, places, the player
-  draw({ lines, places, player, tapNote }) {
+  draw({ lines, places, player, tapNote, hw, zone }) {
     const ctx = this.cv.getContext('2d'), W = this.W, H = this.H;
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#0d0f12'; ctx.fillRect(0, 0, W, H);
@@ -69,6 +69,16 @@ export class BiharMap {
     for (const ln of lines) {
       ctx.beginPath(); ln.l.forEach((p, i) => { const q = this.xy(p[0], p[1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
       ctx.lineWidth = ln.W >= 1000 ? 3.6 : ln.W >= 400 ? 2.8 : ln.W >= 100 ? 2 : ln.W >= 60 ? 1.5 : 1.1; ctx.strokeStyle = '#2f78c4'; ctx.stroke();
+    }
+    // the home zone (a solid 3 km circle for the dense core, a dashed 12 km ring for the sparse land round it) and the test highway
+    if (zone) {
+      const c = this.xy(zone.lat, zone.lon), pxm = this.W / ((EA - WE) * 111320 * Math.cos(zone.lat * Math.PI / 180));
+      ctx.save(); ctx.lineWidth = 2.2; ctx.strokeStyle = '#ff9d2e'; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.arc(c[0], c[1], zone.r2 * pxm, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,157,46,.22)'; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(c[0], c[1], Math.max(3.5, zone.r1 * pxm), 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+    }
+    if (hw && hw.poly && hw.poly.length > 1) {
+      ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.beginPath(); hw.poly.forEach((p, i) => { const q = this.xy(p[0], p[1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
+      ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(8,10,14,.85)'; ctx.stroke(); ctx.lineWidth = 2.6; ctx.strokeStyle = '#ffd23a'; ctx.stroke(); ctx.restore();
     }
     // names: one label per river, on the middle of its longest run inside the map; labels never sit on each other (each tries a few spots round its anchor)
     const placed = [], put = (t, ax, ay, font, fill) => {
@@ -94,6 +104,8 @@ export class BiharMap {
     for (const pl of places) { const q = this.xy(pl[1], pl[2]); ctx.fillStyle = '#fff4d0'; ctx.beginPath(); ctx.arc(q[0], q[1], 2.6, 0, 7); ctx.fill(); put(pl[0], q[0], q[1], '600 10.5px system-ui,sans-serif', '#fff4d0'); }
     // the player
     if (player) { const q = this.xy(player.lat, player.lon); ctx.lineWidth = 3; ctx.strokeStyle = '#0b0d10'; ctx.beginPath(); ctx.arc(q[0], q[1], 7, 0, 7); ctx.stroke(); ctx.lineWidth = 2.4; ctx.strokeStyle = '#f5c400'; ctx.beginPath(); ctx.arc(q[0], q[1], 7, 0, 7); ctx.stroke(); ctx.fillStyle = '#f5c400'; ctx.beginPath(); ctx.arc(q[0], q[1], 2.6, 0, 7); ctx.fill(); }
+    if (zone) { const c = this.xy(zone.lat, zone.lon); put('Home zone: ' + zone.name + ' (3 km core, 12 km ring)', c[0] + zone.r2 * this.W / ((EA - WE) * 111320 * Math.cos(zone.lat * Math.PI / 180)), c[1], '700 11px system-ui,sans-serif', '#ffb85c'); }
+    if (hw) { const q = this.xy(hw.poly[Math.floor(hw.poly.length * 0.62)][0], hw.poly[Math.floor(hw.poly.length * 0.62)][1]); put(hw.name, q[0], q[1], '700 11px system-ui,sans-serif', '#ffd23a'); }
     // scale bar (100 km) and north
     const km = this.W / ((EA - WE) * 111.32 * Math.cos(26 * Math.PI / 180)) * 100;
     ctx.strokeStyle = '#fff4d0'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(18, H - 18); ctx.lineTo(18 + km, H - 18); ctx.moveTo(18, H - 23); ctx.lineTo(18, H - 13); ctx.moveTo(18 + km, H - 23); ctx.lineTo(18 + km, H - 13); ctx.stroke();

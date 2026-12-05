@@ -11,6 +11,7 @@ import { SoilLib } from './soilgpu.js';
 import { Frame, toTile, geoDist } from './geo.js';
 import { BIHAR_BBOX } from './bihardata.js';
 import { inBihar } from './rivers.js';
+import { Highway } from './highway.js';
 
 export const HOME = { lat: 26.1209, lon: 85.3647, name: 'Muzaffarpur', E0: 54 };
 export const LEGACY = true;                          // the old hand-built proving ground + city is back (home: Muzaffarpur) so anyone can play there; the real Bihar land is all round it
@@ -34,11 +35,19 @@ export class Bharat {
     this.moist = 0.3; this.cover = 0.25; this._pb = { moist: 0.3, cover: 0.25 };
     this.rivers = this.T.rivers; this.riverNow = null; this._riverT = 0;
     this.rivers.onChange = () => this._riversChanged();
+    // the test highway Patna - Muzaffarpur (alignment + profile + bridges): the terrain asks it for the road's ground height (Terrain.h)
+    this.hw = new Highway({ T: this.T, r, world });
+    this.T.road = this.hw;
+    this.hw.onReady = () => { if (this.on) this._roadChanged(); };
   }
   // the real river routes arrived (or the baked ones were replaced) while the game runs: the channels are carved again, and the car is lifted if the ground came up under it
-  _riversChanged() {
+  // the road's profile arrived (it is added to the ground): same as the rivers changing
+  _roadChanged() { this._riversChanged(true); }
+  _riversChanged(roadOnly) {
     if (!this.on) return;
     const T = this.T, p = this.api.pos();
+    if (!roadOnly) this.hw.onFrame();           // the bridges depend on where the channels are
+    this.hw.streamNow(p);
     T.invalidate(); this.tw.reset(); this.tw.update(T, p[0], p[2], 1e9); T.update(p[0], p[2], 400);
     // the real river routes changed the ground under the car: if it now sits inside the ground, lift the BODY (never the render world: that moves the picture away from the physics)
     const gy = T.h(p[0], p[2]); if (p[1] < gy + 0.3) this.api.lift(gy + 0.6 - p[1]);
@@ -87,7 +96,7 @@ export class Bharat {
   }
   _tick(n) { this._c = ((this._c || 0) + 1) % n; return this._c === 0; }
   _park() {
-    const keep = this.api.keepBodies(), list = this.world.bodies.filter((b) => !keep.has(b));
+    const keep = this.api.keepBodies(), list = this.world.bodies.filter((b) => !keep.has(b) && !b.hw);       // (the highway's bridge decks stay: they belong to every frame)
     this.parked = list; this.world.removeMany(list);
     this.api.setLegacy(false); this.soil.setLegacy(false);
     this.atHome = false;
@@ -121,6 +130,7 @@ export class Bharat {
     this.off = newOff; this.atHome = toHome; this.rebases++;
     if (this._last) { this._last[0] -= sx; this._last[2] -= sz; }
     this.T.update(hint[0] - sx, hint[2] - sz, 120);
+    this.hw.streamNow([hint[0] - sx, hint[1], hint[2] - sz]);
   }
   // each frame, after the camera is known: load / build / scroll the ground round it
   update(dt, cam, pl) {
@@ -128,6 +138,7 @@ export class Bharat {
     const T = this.T;
     T.prefetch(cam[0], cam[2]);
     T.update(cam[0], cam[2], 4);
+    this.hw.update(dt, cam, pl);
     this.tw.update(T, cam[0], cam[2], 900);
     // odometer (true metres driven, whatever the re-centring did)
     if (this._last) { const d = Math.hypot(pl[0] - this._last[0], pl[2] - this._last[2]); if (d < 60) this.odo += d; }
@@ -147,7 +158,7 @@ export class Bharat {
     }
     this.soil.region = this.region;
   }
-  draw() { if (this.on) this.T.draw(); }
+  draw() { if (this.on) { this.T.draw(); this.hw.draw(); } }
   // geographic facts about a point of the frame (HUD)
   geo(x, y, z) {
     const g = this.on ? this.T.localToGeo(x, z) : [HOME.lat - z / 110789, HOME.lon + x / 100015];
@@ -170,6 +181,11 @@ export class Bharat {
   }
   // the developer's inspection tool: stand at a lat / lon (there is no teleport in the game itself)
   async teleport(lat, lon, yaw = 0) {
+    if (this._tp) return false;                 // a second tap while the first jump is still loading is ignored
+    this._tp = true;
+    try { return await this._teleport(lat, lon, yaw); } finally { this._tp = false; }
+  }
+  async _teleport(lat, lon, yaw) {
     if (!this.on && !this.homeFrame) { this.api.toast('Height data is not available (offline)', 'Terrain'); return false; }
     if (!(lat >= BIHAR_BBOX[0] - 0.3 && lat <= BIHAR_BBOX[2] + 0.3 && lon >= BIHAR_BBOX[1] - 0.3 && lon <= BIHAR_BBOX[3] + 0.3)) { this.api.toast('Only Bihar is built so far (state by state)', 'Go to'); return false; }
     this.api.busy('Loading the ground at ' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ' ...');
@@ -180,7 +196,7 @@ export class Bharat {
     if (this.atHome && !home) this._park();
     this.api.clearTransients();
     const keep = this.api.keepBodies();
-    const stray = this.world.bodies.filter((b) => !keep.has(b) && !b.fixed); this.world.removeMany(stray);
+    const stray = this.world.bodies.filter((b) => !keep.has(b) && !b.fixed && !b.hw); this.world.removeMany(stray);
     let frame;
     if (home) frame = this.homeFrame;
     else { const e = this.dem.elevGeo(lat, lon); frame = new Frame(lat, lon, Math.round(e)); }
@@ -188,8 +204,9 @@ export class Bharat {
     T.setFrame(frame); this.tw.reset(); this.soil.reset(); this.fx.ps.length = 0;
     if (home && !this.atHome) this._unpark();
     this.atHome = home; this.off = home ? [0, 0] : null; this._last = null; this.odo = 0;
-    const x = home ? 0 : 0, z = home ? 40 : 0, gy = T.h(x, z);
+    const x = home ? 0 : 0, z = home ? 40 : 0, dk = this.hw.deckAt(x, z), gy = dk !== null ? dk : T.h(x, z);     // on a bridge: on the deck
     this.api.place(x, gy, z, yaw);
+    this.hw.streamNow([x, gy, z]);
     T.update(x, z, 900); this.tw.update(T, x, z, 1e9); this.soil.setLegacy(home);
     this.api.busy(null);
     return true;

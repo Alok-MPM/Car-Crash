@@ -47,6 +47,7 @@ export class Terrain {
     const k = 360 / (TS * 2 ** this.Z), cl = Math.cos(frame.lat0 * Math.PI / 180);
     this.sx = frame.mPerDegLon * k; this.sz = frame.mPerDegLat * cl * k; this.s = Math.min(this.sx, this.sz);
     this.rivers.rebuild();
+    if (this.road) this.road.onFrame();                // the highway in the new frame (local positions, bridges over the channels just rebuilt)
   }
   dropChunks() { for (const c of this.chunks.values()) if (c.mesh) this.r.deleteMesh(c.mesh); this.chunks.clear(); this.visible = []; this.lastCam = [1e12, 1e12]; }
   // global pixel coordinates of a local point, and back (the player is moved through these on a re-centre, so the ground under it never jumps)
@@ -79,6 +80,7 @@ export class Terrain {
     }
     if (this.carve) y += this.carve(x, z, y);
     if (this.rivers.on) y -= this.rivers.eval(x, z).depth;      // the river channels: real depth below the surrounding ground
+    if (this.road && this.road.on) y = this.road.apply(x, z, y);   // the highway: formation, embankment / cutting slopes (bridges leave the channel alone)
     for (let i = 0; i < this.stamps.length; i++) {
       const p = this.stamps[i], dx = Math.max(p.x0 - x, 0, x - p.x1), dz = Math.max(p.z0 - z, 0, z - p.z1);
       const d = Math.hypot(dx, dz);
@@ -178,6 +180,9 @@ export class Terrain {
       topTwo(W, tw, out, 6);
       out[9] = Math.min(1, W[SI.pebble_bed] * 0.9 + W[SI.river_bank] * 0.12 + W[SI.bhangar] * 0.03);   // loose stones lying on top (the shader scatters them), more on a pebble bed
     } else { out[6] = out[7] = out[8] = out[9] = 0; }
+    if (this.road && this.road.on && this.road.paved(x, z)) {   // the paved highway: hard asphalt (code 253 in the soil window)
+      out[0] = 0.05; out[1] = 0.05; out[2] = 0.055; out[3] = 0.1; out[4] = 0; out[5] = 3; out[6] = out[7] = out[8] = out[9] = 0;
+    }
     if (this.carveColor) { const k = this.carveColor(x, z); if (k > 0) { out[0] += (0.33 - out[0]) * k; out[1] += (0.27 - out[1]) * k; out[2] += (0.18 - out[2]) * k; out[4] = 0; out[3] = Math.max(out[3], 0.5 * k); } }
     return out;
   }
@@ -188,6 +193,7 @@ export class Terrain {
     const S = LEAF0 * 2 ** level, N = 32, st = S / N, X0 = ci * S, Z0 = cj * S, cx = X0 + S / 2, cz = Z0 + S / 2;
     const G = N + 3, H = new Float32Array(G * G);
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const v = this.h(X0 + (i - 1) * st, Z0 + (j - 1) * st); H[j * G + i] = v === v && v > -9000 && v < 9000 ? v : (this.lastElev === undefined ? 0 : this.lastElev - this.E0); }   // a non-finite height can never reach the mesh (a NaN vertex is drawn as a spike on some GPUs)
+    if (this.road && this.road.on) for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) H[j * G + i] = this.road.trench(X0 + (i - 1) * st, Z0 + (j - 1) * st, H[j * G + i]);   // the mesh lies 4 cm under the road ribbon
     const yb = H[(N / 2 + 1) * G + N / 2 + 1];
     const cl = this.baseClimate(cx, cz), gc = this._gc, soft = yb + this.E0 < 1300;
     const V = (N + 1) * (N + 1), SK = 4 * (N + 1), nv = V + SK;

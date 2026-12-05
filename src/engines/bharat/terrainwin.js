@@ -91,7 +91,7 @@ export class TerrainWindow {
       const y = T.h(x, z), wi = ((ci % WN) + WN) % WN, wj = ((cj % WN) + WN) % WN, o = wj * WN + wi;
       H[o] = y;
       T.groundAt(x, z, y + E0, T.slopeNy(x, z), cl, out);
-      const code = out[5] > 0.5 ? (out[0] > 0.5 ? 255 : 254) : Math.round(out[4] / 0.25) * 50 + Math.min(49, Math.round(out[3] * 49));   // 254 = bare rock / scree, 255 = snow and ice (hard ground)
+      const code = out[5] > 2.5 ? 253 : out[5] > 0.5 ? (out[0] > 0.5 ? 255 : 254) : Math.round(out[4] / 0.25) * 50 + Math.min(49, Math.round(out[3] * 49));   // 253 = asphalt (highway), 254 = bare rock / scree, 255 = snow and ice (hard ground)
       G[o * 4] = Math.round(Math.sqrt(Math.min(1, out[0])) * 255); G[o * 4 + 1] = Math.round(Math.sqrt(Math.min(1, out[1])) * 255); G[o * 4 + 2] = Math.round(Math.sqrt(Math.min(1, out[2])) * 255); G[o * 4 + 3] = code;
       this._ids(o, out);
     }
@@ -113,7 +113,7 @@ export class TerrainWindow {
     for (let gj4 = 0; gj4 < S; gj4++) for (let gi4 = 0; gi4 < S; gi4++) {
       const cx = gi + gi4 * S + 2, cz = gj + gj4 * S + 2, x = cx * WC, z = cz * WC, y = H[((((cz) % WN) + WN) % WN) * WN + ((cx % WN) + WN) % WN];
       T.groundAt(x, z, y + E0, T.slopeNy(x, z), cl, out);
-      const code = out[5] > 0.5 ? (out[0] > 0.5 ? 255 : 254) : Math.round(out[4] / 0.25) * 50 + Math.min(49, Math.round(out[3] * 49));
+      const code = out[5] > 2.5 ? 253 : out[5] > 0.5 ? (out[0] > 0.5 ? 255 : 254) : Math.round(out[4] / 0.25) * 50 + Math.min(49, Math.round(out[3] * 49));
       const r = Math.round(Math.sqrt(Math.min(1, out[0])) * 255), g = Math.round(Math.sqrt(Math.min(1, out[1])) * 255), b = Math.round(Math.sqrt(Math.min(1, out[2])) * 255);
       for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
         const wi = ((gi + gi4 * S + i) % WN + WN) % WN, wj = ((gj + gj4 * S + j) % WN + WN) % WN, o = (wj * WN + wi) * 4;
@@ -139,7 +139,7 @@ export class TerrainWindow {
     if (ci < this.ci || ci >= this.ci + WN || cj < this.cj || cj >= this.cj + WN) return false;
     const code = this.G[o * 4 + 3], k = Math.floor(code / 50), q = o * 4;
     out.s1 = this.I[q]; out.s2 = this.I[q + 1]; out.sb = this.I[q + 2] / 255; out.stone = this.I[q + 3] / 255;      // Gemini soil under this point: ids (0 = none), share of the second, loose stones
-    if (code >= 254) { out.cover = -1; out.moist = 0.4; out.hard = code === 255 ? 2 : 1; return true; }
+    if (code >= 253) { out.cover = -1; out.moist = 0.4; out.hard = code === 255 ? 2 : code === 253 ? 3 : 1; return true; }
     out.hard = 0; out.cover = k * 0.25; out.moist = (code - k * 50) / 49; return true;
   }
 }

@@ -228,8 +228,8 @@ export class SoilField {
     const L = this.legacy, inLeg = L && L.on && x > L.plateau[0] && x < L.plateau[2] && z > L.plateau[1] && z < L.plateau[3];
     let hard = 0;
     if (!inLeg && this.win && this.win.at(x, z, this._ph)) { const ph = this._ph; m = ph.moist; cov = ph.cover; hard = ph.hard || 0; s1 = ph.s1 | 0; s2 = ph.s2 | 0; sb = ph.sb || 0; stone = ph.stone || 0; }
-    if (hard) {   // bare rock / scree (1) or snow and ice (2): no sinking, no dust, no mud
-      o.sink = 0.003; o.grip = hard === 2 ? 0.42 : 1; o.rr = hard === 2 ? 1.5 : 1; o.dust = 0; o.mud = 0; o.m = m; o.cover = 0; o.daldal = false; o.grassy = false; o.name = hard === 2 ? 'Snow and ice' : 'Bare rock';
+    if (hard) {   // bare rock / scree (1), snow and ice (2) or the asphalt of the highway (3): no sinking, no dust, no mud
+      o.sink = 0.003; o.grip = hard === 2 ? 0.42 : 1; o.rr = hard === 2 ? 1.5 : 1; o.dust = 0; o.mud = 0; o.m = m; o.cover = 0; o.daldal = false; o.grassy = false; o.name = hard === 2 ? 'Snow and ice' : hard === 3 ? 'Asphalt (highway)' : 'Bare rock';
       o.tearK = 0; o.dig = 0; o.id = 0; o.dustCol = null;
       return o;
     }
