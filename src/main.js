@@ -59,7 +59,9 @@ const ctx = {
 };
 let scene = null;
 let bharat = null, bhUI = null;
-const gAt = (x, z) => (world.terrain ? world.terrain.h(x, z) : 0);   // height of the real ground (0 = the old flat ground)
+const gAt = (x, z) => (world.terrain ? world.terrain.h(x, z) : 0);
+// the surface under a car that is up on a highway bridge is the DECK, not the river bed below it (Repair / Upright put the car back where it stood, on the deck)
+const surfAt = (x, z, y) => { const hw = bharat && bharat.on ? bharat.hw : null, dk = hw ? hw.deckAt(x, z, 4) : null; return dk !== null && y > dk - 2.5 ? dk : gAt(x, z); };   // height of the real ground (0 = the old flat ground)
 let parkedCars = [];
 let cars = [];
 let player = null;
@@ -441,7 +443,7 @@ function flipUpright() {
   if (!player) return;
   const b = player.body;
   const yaw = Math.atan2(b.R[6], b.R[8]);
-  b.setPose([b.pos[0], gAt(b.pos[0], b.pos[2]) + player.spec.geo.cgY + 0.6, b.pos[2]], yawQuat(yaw));
+  b.setPose([b.pos[0], surfAt(b.pos[0], b.pos[2], b.pos[1]) + player.spec.geo.cgY + 0.6, b.pos[2]], yawQuat(yaw));
   b.v = [0, 0, 0]; b.w = [0, 0, 0];
   toast('Upright', '');
 }
@@ -451,7 +453,7 @@ function repair() {
   const b = player.body;
   const fwd = [-b.R[6], 0, -b.R[8]];
   const yaw = Math.atan2(-fwd[0], -fwd[2]);
-  const pos = [b.pos[0], gAt(b.pos[0], b.pos[2]), b.pos[2]];
+  const pos = [b.pos[0], surfAt(b.pos[0], b.pos[2], b.pos[1]), b.pos[2]];
   const spec = player.spec;
   const old = player; old.dead = true; old.fire = -1; old.exploded = true;
   for (let i = ctx.debris.length - 1; i >= 0; i--) if (ctx.debris[i].car === old) ctx.debris[i].t = 999;

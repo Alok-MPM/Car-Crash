@@ -2,7 +2,7 @@
 //   (Patna - Muzaffarpur) and the game clock (1 game hour = 10 real minutes, 6x). It reads the player from the game every frame, so repairing / swapping the car does NOT reset anything: only the Reset button does.
 //   States: idle -> (Start) armed, waits for the car to move -> running -> (Stop, or the end of the highway when the run began at one end) done. Distance = the odometer of the Bharat engine (true metres).
 const CSS = `
-#tcPill{position:fixed;right:calc(12px + var(--sar,0px));top:calc(78px + var(--sat,0px));z-index:7;display:none;padding:5px 12px;background:rgba(10,11,13,.72);border:1px solid rgba(255,255,255,.14);border-radius:20px;font:700 12.5px/1.25 system-ui,sans-serif;letter-spacing:.02em;color:#eceef1;white-space:nowrap;max-width:min(560px,70vw);overflow:hidden;text-overflow:ellipsis;pointer-events:auto;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#tcPill{position:fixed;left:50%;transform:translateX(-50%);top:calc(78px + var(--sat,0px));z-index:7;display:none;padding:5px 12px;background:rgba(10,11,13,.72);border:1px solid rgba(255,255,255,.14);border-radius:20px;font:700 12.5px/1.25 system-ui,sans-serif;letter-spacing:.02em;color:#eceef1;white-space:nowrap;max-width:min(560px,70vw);overflow:hidden;text-overflow:ellipsis;pointer-events:auto;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 #tcPill b{color:var(--accent,#f5c400)}#tcPill i{font-style:normal;color:#8d939c}#tcPill.run{border-color:var(--accent,#f5c400)}#tcPill.done{border-color:#46c37b}
 #tcPanel{position:fixed;right:calc(12px + var(--sar,0px));top:calc(112px + var(--sat,0px));z-index:8;display:none;width:min(430px,94vw);max-height:calc(100vh - 130px - var(--sat,0px));overflow:auto;padding:12px 14px;background:rgba(10,11,13,.94);border:1px solid rgba(255,255,255,.14);border-radius:12px;color:#eceef1;font:13px/1.35 system-ui,sans-serif;pointer-events:auto;-webkit-overflow-scrolling:touch}
 #tcPanel h5{margin:0 0 6px;font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:#8d939c;font-weight:700}
@@ -17,7 +17,7 @@ const CSS = `
 #tcPanel table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}#tcPanel td{padding:2px 6px;border-bottom:1px solid rgba(255,255,255,.07)}
 #tcPanel .bar{height:8px;background:rgba(255,255,255,.1);border-radius:4px;overflow:hidden;margin:4px 0 2px}#tcPanel .bar div{height:100%;background:var(--accent,#f5c400)}
 body:has(#menu:not(.hidden)) #tcPill,body:has(#menu:not(.hidden)) #tcPanel{display:none!important}
-@media (max-height:560px){#tcPill{font-size:11px;padding:3px 9px;top:calc(40px + var(--sat,0px));right:calc(8px + var(--sar,0px))}#tcPanel{top:calc(68px + var(--sat,0px));right:calc(8px + var(--sar,0px));max-height:calc(100vh - 80px);font-size:12px}#tcPanel .c b{font-size:16px}}
+@media (max-height:560px){#tcPill{font-size:11px;padding:3px 9px;top:calc(40px + var(--sat,0px))}#tcPanel{top:calc(68px + var(--sat,0px));right:calc(8px + var(--sar,0px));max-height:calc(100vh - 80px);font-size:12px}#tcPanel .c b{font-size:16px}}
 `;
 const GAME_X = 6, GAME_START = 7 * 3600;     // game clock: 1 game hour = 10 real minutes; a trip starts at 07:00
 const fmt = (s) => { s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), q = Math.floor(s % 60); return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(q).padStart(2, '0'); };
@@ -55,6 +55,16 @@ export function initTripCalc({ bharat, getPlayer, inMenu, toast }) {
       if (T.auto && h && T.t > 20) { if ((T.auto === 'fwd' && h.s >= hw.length - 40) || (T.auto === 'back' && h.s <= 40)) finish('end'); }       // the finish gantry stands 40 m from each end
     }
   }
+  // the pill sits in the middle of the screen right under the rows of top buttons (never over them); the panel opens on the right, under the pill
+  let lastTop = -1;
+  function place() {
+    const tb = document.getElementById('topbtns'); if (!tb) return;
+    const r = tb.getBoundingClientRect(); if (!r.height) return;
+    const top = Math.round(r.bottom + 6); if (top === lastTop && pill.offsetHeight) return; lastTop = top;
+    pill.style.top = top + 'px'; panel.style.top = (top + (pill.offsetHeight || 28) + 6) + 'px';
+    panel.style.maxHeight = 'calc(100vh - ' + (top + (pill.offsetHeight || 28) + 18) + 'px)';
+  }
+  window.addEventListener('resize', () => { lastTop = -1; });
   function render() {
     const h = hw.here, L = hw.length, run = T.st === 'run' || T.st === 'done', avg = T.t > 1 ? T.dist / T.t * 3.6 : 0, mv = T.tMove > 1 ? T.dist / T.tMove * 3.6 : 0;
     const spk = T.dist > 50 ? T.t / (T.dist / 1000) : 0, last = T.km.length ? T.km[T.km.length - 1] - (T.km.length > 1 ? T.km[T.km.length - 2] : 0) : 0;
@@ -95,6 +105,7 @@ ${rows ? `<table>${rows}</table>` : ''}
       const on = !!bharat.on && !(inMenu && inMenu());
       pill.style.display = on ? 'block' : 'none'; if (!on) { panel.style.display = 'none'; return; }
       if (open) panel.style.display = 'block';
+      place();
       uiT -= dt; if (uiT > 0) return; uiT = 0.25; render();
     },
     state: T, arm, reset, finish,

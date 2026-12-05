@@ -264,13 +264,17 @@ export class Vehicle {
     else if (!inp.reverse && this.gear < 0 && Math.abs(vf) < 2) this.gear = 1;
     // ---- steering
     const lockSpd = 0.62 / (1 + Math.pow(speed / 13, 1.6));
-    let target = inp.steer * lockSpd + this.health.steerBias;
+    // at highway speed the whole wheel travel is a degree or two (a gentle 2 km curve needs a few percent of it), so the response curve flattens round the centre with speed: 30% of the stick
+    // gives ~7% of the lock at 420 km/h, full stick still gives the full lock (below ~90 km/h the response is the plain linear one)
+    const sIn = clamp(inp.steer, -1, 1), exs = 1 + 1.2 * clamp((speed - 25) / 60, 0, 1);
+    let target = (sIn < 0 ? -Math.pow(-sIn, exs) : Math.pow(sIn, exs)) * lockSpd + this.health.steerBias;
     if (this.assist === 2) {
       // stability assist: counter the yaw rate when sliding
       const yaw = b.w[0] * up[0] + b.w[1] * up[1] + b.w[2] * up[2];
       const wb = g.zRA - g.zFA;
       const desired = (vf * Math.tan(clamp(target, -0.5, 0.5))) / wb;
-      target += clamp(-(yaw - desired) * 0.12, -0.12, 0.12) * clamp(speed / 12, 0, 1);
+      // (the corrective wheel angle fades with speed: at 420 km/h a swing of several degrees would be a violent kick, the car would fishtail)
+      target += clamp(-(yaw - desired) * 0.12, -0.12, 0.12) * clamp(speed / 12, 0, 1) / (1 + Math.pow(speed / 45, 2));
     }
     const rate = 2.2;
     this.steerAngle += clamp(target - this.steerAngle, -rate * dt, rate * dt);
