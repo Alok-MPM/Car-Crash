@@ -14,6 +14,7 @@ import { SHAPES } from './engines/cars/shapes.js';
 import { m4, clamp, lerp, smoothstep } from './core/math.js';
 import { Bharat, HOME } from './engines/bharat/bharat.js';
 import { initBharatUI } from './ui/bharatui.js';
+import { initRecorder } from './ui/recorder.js';
 
 const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window;
@@ -725,6 +726,7 @@ const tap = (id, fn) => { const el = $(id); el.addEventListener('pointerdown', (
   tap('spdTc', () => { tcMode = tcMode === 'auto' ? 'on' : tcMode === 'on' ? 'off' : 'auto'; $('spdTc').textContent = labels[tcMode]; if (player) player.vehicle.tcMode = tcMode; toast(tcMode === 'off' ? 'Traction control OFF - all the power goes to the tyres' : tcMode === 'on' ? 'Traction control ON' : 'Traction control: auto', ''); });
 }
 tap('bWalk', toggleWalk); tap('bCar', backToCar); tap('bMenu', toggleMenu); tap('bCam', cycleCam); tap('bRep', repair); tap('bSpawn', spawnAhead); tap('bStreet', gotoStreet); tap('bCity', gotoCity); tap('bTod', nextTod); tap('bSlow', toggleSlow); tap('bSnd', toggleSound);
+const rec = initRecorder({ canvas: $('gl'), sfx, toast, $ }); tap('bRec', () => rec.toggle());   // in-game video recorder (the game's own canvas + sound, written straight to the device)
 
 // ---------- frame loop ----------
 const H = 1 / 120;
@@ -1042,6 +1044,6 @@ async function boot() {
   bhUI = initBharatUI({ bharat, getPlayer: () => player, getView: () => { if (!player) return null; if (person.active && person.body) { const y = person.yaw; return { pos: person.body.pos, hdg: Math.atan2(Math.sin(y), -Math.cos(y)) }; } const R = player.body.R; return { pos: player.body.pos, hdg: Math.atan2(-R[6], R[8]) }; }, toast, $, inMenu: () => menuOpen });
   $('loading').style.display = 'none';
   requestAnimationFrame((t) => { last = t / 1000; frame(t); });
-  window.__game = { get bharat() { return bharat; }, setLod2, perfLab, watch: watchBuildings, life, get lab() { return lab; }, person, toggleWalk, orbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; orbitDist = d; }, hold: (v) => { dragging = v; }, get player() { return player; }, cars, world, ctx, fx, scene, r, S, blast, spawnNPC, camPos: () => camPos };
+  window.__game = { rec, get bharat() { return bharat; }, setLod2, perfLab, watch: watchBuildings, life, get lab() { return lab; }, person, toggleWalk, orbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; orbitDist = d; }, hold: (v) => { dragging = v; }, get player() { return player; }, cars, world, ctx, fx, scene, r, S, blast, spawnNPC, camPos: () => camPos };
 }
 setTimeout(() => { boot().catch((e) => { console.error(e); $('loading').innerHTML = '<div style="padding:24px;text-align:center">Failed to start: ' + String(e.message || e).slice(0, 300) + '</div>'; }); }, 30);

@@ -15,7 +15,7 @@ export class Sfx {
     const c = (this.ctx = new AC());
     this.master = c.createGain(); this.master.gain.value = this.vol;
     const comp = c.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 6;
-    this.master.connect(comp); comp.connect(c.destination);
+    this.master.connect(comp); comp.connect(c.destination); this.comp = comp;
     // noise buffer
     const nb = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
     const d = nb.getChannelData(0);
@@ -24,6 +24,9 @@ export class Sfx {
     this.buildEngine();
     this.buildLoops();
   }
+  // the video recorder taps the final mix (after the compressor) only while a clip is being recorded; muted sound records as silence
+  recStream() { if (!this.ctx || !this.comp) return null; try { if (!this.recDest) this.recDest = this.ctx.createMediaStreamDestination(); this.comp.connect(this.recDest); return this.recDest.stream; } catch (e) { return null; } }
+  recRelease() { try { if (this.recDest) this.comp.disconnect(this.recDest); } catch (e) { /* already released */ } }
   setVolume(v) { this.vol = v; if (this.master) this.master.gain.value = this.muted ? 0 : v; }
   mute(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : this.vol; }
   noise(loop = true) { const s = this.ctx.createBufferSource(); s.buffer = this.noiseBuf; s.loop = loop; return s; }
