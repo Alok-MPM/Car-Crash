@@ -1,8 +1,9 @@
 // RECORDER: records the game's own canvas and the game's own sound straight to a video file on the device (no screen recorder, no HUD buttons in the picture).
 //   While recording, the video is written chunk by chunk into the browser's private file storage (OPFS) by a worker: it never fills RAM, and a clip survives a crash or reload
-//   (every chunk is flushed (about once a second); MP4/WebM written like this stays playable). Fallback when private storage is unavailable: the chunks are kept in memory.
+//   (every chunk is flushed; MP4/WebM written like this stays playable, and on stop or on the next start the MP4 gets a proper length header). Fallback when private storage is unavailable: the chunks are kept in memory.
 //   "Save" puts the finished file into the device's Downloads (or opens the share sheet). Quality is set by bits per pixel, so the size stays small at a good picture.
 import { BUILD } from '../version.js';
+import { mp4Finalize } from './mp4fix.js';
 
 const CSS = `
 #bRec.rec{background:#d92d2d;border-color:#d92d2d;color:#fff}
@@ -23,18 +24,28 @@ const HEVC = ['video/mp4;codecs=hvc1,mp4a.40.2', 'video/mp4;codecs=hvc1', 'video
 const BPP = { small: 0.035, std: 0.06, high: 0.1 };   // bits per pixel per frame: ~16 / ~27 / ~45 MB per minute on a 1960 x 1226 canvas at 30 fps
 const LS = 'crashyard_clips', LC = 'crashyard_rec';
 
-// runs in a worker: writes the chunks into a file of the private file system and flushes it, so nothing piles up in RAM and a crash loses at most a few seconds
+// runs in a worker: writes the chunks into a file of the private file system and flushes it, so nothing piles up in RAM and a crash loses at most a few seconds.
+// On close it also turns the fragmented MP4 into a normal MP4 (correct length, seekable) with mp4Finalize, whose source text is embedded here.
 const WORKER = `
-let ah = null, off = 0;
+let ah = null, off = 0; const fin = (${mp4Finalize});
+const io = () => ({ size: () => ah.getSize(), read: (at, len) => { const b = new Uint8Array(len), n = ah.read(b, { at }); return n < len ? b.subarray(0, n) : b; }, write: (at, u) => { ah.write(u, { at }); }, truncate: (n) => ah.truncate(n) });
 onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.op === 'open') {
       const root = await navigator.storage.getDirectory(), dir = await root.getDirectoryHandle('clips', { create: true }), fh = await dir.getFileHandle(m.name, { create: true });
-      ah = await fh.createSyncAccessHandle(); ah.truncate(0); off = 0; postMessage({ op: 'opened' });
+      ah = await fh.createSyncAccessHandle(); if (!m.keep) ah.truncate(0); off = ah.getSize(); postMessage({ op: 'opened' });
     } else if (m.op === 'write') {
       off += ah.write(new Uint8Array(m.buf), { at: off }); ah.flush(); postMessage({ op: 'wrote', size: off });
-    } else if (m.op === 'close') { if (ah) { ah.flush(); ah.close(); ah = null; } postMessage({ op: 'closed', size: off }); }
+    } else if (m.op === 'close') {
+      let fx = null, size = off;
+      if (ah) {
+        ah.flush();
+        if (m.fix) { try { fx = fin(io()); ah.flush(); } catch (err) { fx = { ok: false, reason: String((err && err.message) || err) }; } }
+        size = ah.getSize(); ah.close(); ah = null;
+      }
+      postMessage({ op: 'closed', size, fix: fx });
+    }
   } catch (err) { postMessage({ op: 'error', msg: String((err && err.message) || err) }); }
 };`;
 
@@ -45,10 +56,10 @@ const mmss = (s) => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) 
 const stamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()); };
 const codecName = (mime) => (/hvc1|hev1/.test(mime) ? 'HEVC' : /avc1|h264/.test(mime) ? 'H.264' : /vp9/.test(mime) ? 'VP9' : /vp8/.test(mime) ? 'VP8' : 'video');
 
-export function initRecorder({ canvas, sfx, toast, $ }) {
+export function initRecorder({ canvas, sfx, toast, $, cine }) {
   const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
   const btn = $('bRec'), card = document.createElement('div'); card.id = 'recCard'; document.body.appendChild(card);
-  let cfg = Object.assign({ q: 'std', fps: 30, codec: 'h264' }, rd(LC, {}));
+  let cfg = Object.assign({ q: 'std', fps: 30, codec: 'h264', cam: 'keep' }, rd(LC, {}));
   let clips = rd(LS, []), rec = null, busy = false, timer = 0, memBlobs = {}, listEl = null, infoEl = null;
   const canOPFS = () => typeof Worker !== 'undefined' && !!(navigator.storage && navigator.storage.getDirectory);
   const dir = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('clips', { create: true });
@@ -59,13 +70,13 @@ export function initRecorder({ canvas, sfx, toast, $ }) {
     for (const m of cfg.codec === 'hevc' ? HEVC : H264) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) { /* try the next one */ } }
     return '';
   }
-  function openWorker(name) {
+  function openWorker(name, keep) {
     return new Promise((res, rej) => {
       let url, w; const to = setTimeout(() => { try { w && w.terminate(); } catch (e) {} rej(new Error('storage worker timeout')); }, 5000);
       try { url = URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' })); w = new Worker(url); } catch (e) { clearTimeout(to); rej(e); return; }
       w.onmessage = (e) => { if (e.data.op === 'opened') { clearTimeout(to); URL.revokeObjectURL(url); res(w); } else if (e.data.op === 'error') { clearTimeout(to); rej(new Error(e.data.msg)); } };
       w.onerror = () => { clearTimeout(to); rej(new Error('storage worker failed')); };
-      w.postMessage({ op: 'open', name });
+      w.postMessage({ op: 'open', name, keep: !!keep });
     });
   }
 
@@ -92,6 +103,7 @@ export function initRecorder({ canvas, sfx, toast, $ }) {
       mr.onerror = (e) => fail((e && e.error) || new Error('recorder error'));
       mr.onstop = () => finish(false);
       clips = clips.filter((c) => c.name !== name); clips.unshift({ name, t: when, mime: usedMime, w, h, fps, open: true, store: worker ? 'opfs' : 'mem' }); persist();
+      if (cfg.cam === 'cine' && cine) { try { cine(true); rec.cine = true; } catch (e) { /* camera stays as it is */ } }
       mr.start(1000);   // a chunk every second (WebM) / every key-frame group, about 3 s (MP4); both stay playable if the page dies mid-recording
       card.style.display = 'none';
       btn.classList.add('rec'); tickBtn(); timer = setInterval(tickBtn, 500);
@@ -110,18 +122,20 @@ export function initRecorder({ canvas, sfx, toast, $ }) {
   async function finish() {
     const r = rec; if (!r || r.done) return; r.done = true;
     clearInterval(timer); btn.classList.remove('rec'); btn.textContent = 'Rec';
+    if (r.cine && cine) { try { cine(false); } catch (e) { /* ignore */ } }
     try { for (const t of r.stream.getTracks()) t.stop(); } catch (e) {}
     if (sfx && sfx.recRelease) sfx.recRelease();
     let size = r.bytes;
     try {
       await r.q;
       if (r.worker) {
-        size = await new Promise((res) => { const to = setTimeout(() => res(r.bytes), 4000); r.worker.onmessage = (e) => { if (e.data.op === 'closed') { clearTimeout(to); res(e.data.size); } }; r.worker.postMessage({ op: 'close' }); });
-        r.worker.terminate();
+        const cl = await new Promise((res) => { const to = setTimeout(() => res({ size: r.bytes }), 20000); r.worker.onmessage = (e) => { if (e.data.op === 'closed') { clearTimeout(to); res(e.data); } }; r.worker.postMessage({ op: 'close', fix: /mp4/.test(r.mime) }); });
+        r.worker.terminate(); size = cl.size; if (cl.fix && cl.fix.ok) r.fixDur = cl.fix.dur; else if (cl.fix) r.fixWhy = cl.fix.reason;
       } else { memBlobs[r.name] = new Blob(r.chunks, { type: r.mime.split(';')[0] }); size = memBlobs[r.name].size; }
     } catch (e) { /* keep the bytes counted so far */ }
-    const dur = (performance.now() - r.t0) / 1000, entry = { name: r.name, t: r.when, dur, size, mime: r.mime, w: r.w, h: r.h, fps: r.fps, store: r.worker ? 'opfs' : 'mem' };
+    const dur = r.fixDur || (performance.now() - r.t0) / 1000, entry = { name: r.name, t: r.when, dur, size, mime: r.mime, w: r.w, h: r.h, fps: r.fps, store: r.worker ? 'opfs' : 'mem', fixed: !!r.fixDur };
     clips = clips.filter((c) => c.name !== r.name); clips.unshift(entry); persist();
+    if (r.fixWhy) toast('Clip saved, but its length header could not be fixed: ' + r.fixWhy, 'Rec');
     rec = null; refresh(); showCard(entry);
   }
 
@@ -158,8 +172,18 @@ export function initRecorder({ canvas, sfx, toast, $ }) {
   }
   async function refresh() {
     if (!listEl) return;
-    // a clip left "open" by a crash or a reload is offered as recovered (its flushed part is still in storage)
-    if (!rec) for (const c of clips) if (c.open) { c.open = false; try { const f = await getFile(c); c.size = f ? f.size : 0; } catch (e) { c.size = 0; } if (!c.size && c.store === 'opfs') { try { await (await dir()).removeEntry(c.name); } catch (e) { /* nothing to remove */ } } }
+    // a clip left "open" by a crash or a reload is offered as recovered: its flushed part is still in storage, and it gets the same length fix as a normal clip
+    if (!rec) for (const c of clips) if (c.open) {
+      c.open = false; c.size = 0;
+      try {
+        if (c.store === 'opfs' && /mp4/.test(c.mime || '')) {
+          const w = await openWorker(c.name, true);
+          const cl = await new Promise((res) => { const to = setTimeout(() => res({ size: 0 }), 20000); w.onmessage = (e) => { if (e.data.op === 'closed') { clearTimeout(to); res(e.data); } }; w.postMessage({ op: 'close', fix: true }); });
+          w.terminate(); c.size = cl.size; if (cl.fix && cl.fix.ok) { c.dur = cl.fix.dur; c.fixed = true; }
+        } else { const f = await getFile(c); c.size = f ? f.size : 0; }
+      } catch (e) { try { const f = await getFile(c); c.size = f ? f.size : 0; } catch (e2) { c.size = 0; } }
+      if (!c.size && c.store === 'opfs') { try { await (await dir()).removeEntry(c.name); } catch (e) { /* nothing to remove */ } }
+    }
     clips = clips.filter((c) => c.open || c.size > 0 || (c.store === 'mem' && memBlobs[c.name])); persist();
     listEl.innerHTML = clips.length ? '' : '<div class="note">No clips yet. Tap Rec in the game to start, tap it again to stop.</div>';
     for (const c of clips) {
@@ -182,12 +206,13 @@ export function initRecorder({ canvas, sfx, toast, $ }) {
     box.innerHTML = `<label class="t">Recording</label>
 <div class="seg" id="recQ"><button data-v="small">Small file</button><button data-v="std">Standard</button><button data-v="high">High quality</button></div>
 <div class="seg" id="recF"><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
+<div class="seg" id="recM"><button data-v="keep">Keep my camera</button><button data-v="cine">Cinematic (auto shots)</button></div>
 <div class="seg" id="recC"><button data-v="h264">H.264 (works everywhere)</button><button data-v="hevc">HEVC (smaller, if this device can)</button></div>
 <div class="note" id="recInfo"></div><div id="recList"></div>`;
     const note = sheet.querySelector('.note'); sheet.insertBefore(box, note);
     listEl = box.querySelector('#recList'); infoEl = box.querySelector('#recInfo');
     const seg = (id, key) => { const el = box.querySelector(id), sync = () => [...el.children].forEach((b) => b.classList.toggle('sel', String(cfg[key]) === b.dataset.v)); [...el.children].forEach((b) => { b.onclick = () => { cfg[key] = isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v; wr(LC, cfg); sync(); }; }); sync(); };
-    seg('#recQ', 'q'); seg('#recF', 'fps'); seg('#recC', 'codec');
+    seg('#recQ', 'q'); seg('#recF', 'fps'); seg('#recC', 'codec'); seg('#recM', 'cam');
     for (const id of ['nSet', 'bSet']) { const e = $(id); if (e) e.addEventListener('click', () => refresh()); }
   }
   refresh();

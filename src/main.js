@@ -15,6 +15,7 @@ import { m4, clamp, lerp, smoothstep } from './core/math.js';
 import { Bharat, HOME } from './engines/bharat/bharat.js';
 import { initBharatUI } from './ui/bharatui.js';
 import { initRecorder } from './ui/recorder.js';
+import { createDirector } from './core/director.js';
 
 const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window;
@@ -345,13 +346,25 @@ addEventListener('deviceorientation', (e) => {
 });
 
 // ---------- camera ----------
-const CAMS = ['Chase', 'Far chase', 'Hood', 'Bumper', 'Orbit', 'TV'];
+const CAMS = ['Chase', 'Far chase', 'Hood', 'Bumper', 'Orbit', 'TV', 'Cinematic'];
 let camMode = 0;
 let camPos = [0, 3, 60], camYaw = 0, camLook = [0, 1, 0], camFov = 60, orbitYaw = 0.6, orbitPitch = 0.22, orbitDist = 7.5, tvPos = null;
-function cycleCam() { camMode = (camMode + 1) % CAMS.length; tvPos = null; toast(CAMS[camMode] + ' cam', ''); }
-let dragging = false, dragId = -1, lastX = 0, lastY = 0;
-$('gl').addEventListener('pointerdown', (e) => { dragging = true; dragId = e.pointerId; lastX = e.clientX; lastY = e.clientY; });
-addEventListener('pointerup', (e) => { if (e.pointerId === dragId) dragging = false; });
+// cinematic mode (camMode 6): the director cuts between film shots around the player's car (see core/director.js); tap the empty screen for the next shot
+let director = null;
+const dirOf = () => director || (director = createDirector({ gAt, ray: (o, d, L) => world.raycastStatic(o, d, L) }));
+const subj = { pos: [0, 0, 0], vel: [0, 0, 0], hdg: 0, speed: 0, len: 4.5, height: 1.3, impact: 0, hood: null };
+function dirSubject() {
+  const b = player.body, g = player.spec.geo, R = b.R;
+  subj.pos[0] = b.pos[0]; subj.pos[1] = b.pos[1]; subj.pos[2] = b.pos[2]; subj.vel[0] = b.v[0]; subj.vel[1] = b.v[1]; subj.vel[2] = b.v[2];
+  subj.hdg = Math.atan2(-R[6], -R[8]); subj.speed = Math.hypot(b.v[0], b.v[2]); subj.len = g.L; subj.height = g.H; subj.impact = shake;
+  subj.hood = () => { const eye = b.toWorld([0, g.H * 0.55, -g.L * 0.12]), f = [-R[6], -R[7], -R[8]]; return { eye, look: [eye[0] + f[0] * 20, eye[1] + f[1] * 20 - 0.5, eye[2] + f[2] * 20] }; };
+  return subj;
+}
+function setCam(n) { camMode = n; tvPos = null; if (n === 6 && player) dirOf().begin(dirSubject()); }
+function cycleCam() { setCam((camMode + 1) % CAMS.length); toast(CAMS[camMode] + ' cam', camMode === 6 ? 'tap the screen for the next shot' : ''); }
+let dragging = false, dragId = -1, lastX = 0, lastY = 0, tapX = 0, tapY = 0, tapT = 0;
+$('gl').addEventListener('pointerdown', (e) => { dragging = true; dragId = e.pointerId; lastX = tapX = e.clientX; lastY = tapY = e.clientY; tapT = performance.now(); });
+addEventListener('pointerup', (e) => { if (e.pointerId === dragId) { dragging = false; if (camMode === 6 && player && !menuOpen && performance.now() - tapT < 450 && Math.hypot(e.clientX - tapX, e.clientY - tapY) < 12) dirOf().next(dirSubject()); } });
 addEventListener('pointercancel', (e) => { if (e.pointerId === dragId) dragging = false; });
 addEventListener('pointermove', (e) => {
   if (!dragging || e.pointerId !== dragId) return;
@@ -421,6 +434,8 @@ function updateCamera(dt) {
     const d = Math.max(orbitDist, g.L * 1.4);
     eye = [cp[0] + Math.sin(orbitYaw) * Math.cos(orbitPitch) * d, cp[1] + 0.4 + Math.sin(orbitPitch) * d, cp[2] + Math.cos(orbitYaw) * Math.cos(orbitPitch) * d];
     look = [cp[0], cp[1] + 0.5, cp[2]];
+  } else if (camMode === 6) {
+    const o = dirOf().update(dt, dirSubject()); eye = [o.eye[0], o.eye[1], o.eye[2]]; look = o.look; camFov = o.fov;
   } else {
     if (!tvPos || dist3(tvPos, cp) > 90) { const a = camYaw + 0.9 + Math.random() * 0.6, tx = cp[0] + Math.sin(a) * 55 + b.v[0] * 1.2, tz = cp[2] + Math.cos(a) * 55 + b.v[2] * 1.2; tvPos = [tx, gAt(tx, tz) + 2.5 + Math.random() * 2, tz]; }
     eye = tvPos; look = [cp[0], cp[1] + 0.6, cp[2]];
@@ -726,7 +741,8 @@ const tap = (id, fn) => { const el = $(id); el.addEventListener('pointerdown', (
   tap('spdTc', () => { tcMode = tcMode === 'auto' ? 'on' : tcMode === 'on' ? 'off' : 'auto'; $('spdTc').textContent = labels[tcMode]; if (player) player.vehicle.tcMode = tcMode; toast(tcMode === 'off' ? 'Traction control OFF - all the power goes to the tyres' : tcMode === 'on' ? 'Traction control ON' : 'Traction control: auto', ''); });
 }
 tap('bWalk', toggleWalk); tap('bCar', backToCar); tap('bMenu', toggleMenu); tap('bCam', cycleCam); tap('bRep', repair); tap('bSpawn', spawnAhead); tap('bStreet', gotoStreet); tap('bCity', gotoCity); tap('bTod', nextTod); tap('bSlow', toggleSlow); tap('bSnd', toggleSound);
-const rec = initRecorder({ canvas: $('gl'), sfx, toast, $ }); tap('bRec', () => rec.toggle());   // in-game video recorder (the game's own canvas + sound, written straight to the device)
+let camBeforeRec = null;   // recording option "Cinematic": the director films while recording, then the player's own camera comes back
+const rec = initRecorder({ canvas: $('gl'), sfx, toast, $, cine: (on) => { if (on) { camBeforeRec = camMode; if (camMode !== 6) setCam(6); } else if (camBeforeRec !== null) { setCam(camBeforeRec); camBeforeRec = null; } } }); tap('bRec', () => rec.toggle());   // in-game video recorder (the game's own canvas + sound, written straight to the device)
 
 // ---------- frame loop ----------
 const H = 1 / 120;
@@ -1044,6 +1060,6 @@ async function boot() {
   bhUI = initBharatUI({ bharat, getPlayer: () => player, getView: () => { if (!player) return null; if (person.active && person.body) { const y = person.yaw; return { pos: person.body.pos, hdg: Math.atan2(Math.sin(y), -Math.cos(y)) }; } const R = player.body.R; return { pos: player.body.pos, hdg: Math.atan2(-R[6], R[8]) }; }, toast, $, inMenu: () => menuOpen });
   $('loading').style.display = 'none';
   requestAnimationFrame((t) => { last = t / 1000; frame(t); });
-  window.__game = { rec, get bharat() { return bharat; }, setLod2, perfLab, watch: watchBuildings, life, get lab() { return lab; }, person, toggleWalk, orbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; orbitDist = d; }, hold: (v) => { dragging = v; }, get player() { return player; }, cars, world, ctx, fx, scene, r, S, blast, spawnNPC, camPos: () => camPos };
+  window.__game = { rec, setCam, dirOf, dirSubject, get camMode() { return camMode; }, get bharat() { return bharat; }, setLod2, perfLab, watch: watchBuildings, life, get lab() { return lab; }, person, toggleWalk, orbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; orbitDist = d; }, hold: (v) => { dragging = v; }, get player() { return player; }, cars, world, ctx, fx, scene, r, S, blast, spawnNPC, camPos: () => camPos };
 }
 setTimeout(() => { boot().catch((e) => { console.error(e); $('loading').innerHTML = '<div style="padding:24px;text-align:center">Failed to start: ' + String(e.message || e).slice(0, 300) + '</div>'; }); }, 30);
