@@ -967,7 +967,12 @@ function frame(t) {
   // camera (everything from here to the end of the draw sees the interpolated poses)
   blendBodies();
   updateCamera(dt);
-  if (bharat) bharat.update(dt, camPos, player.body.pos);
+  if (bharat) {
+    // ground streaming follows the camera, but a TV / cinematic camera cuts and flies far from the car: its streaming anchor stays within 25 m of the car, so a cut never makes the ground window jump and rebuild
+    let sa = camPos;
+    if (camMode === 5 || camMode === 6) { const pp = player.body.pos, dx = camPos[0] - pp[0], dz = camPos[2] - pp[2], dd = Math.hypot(dx, dz); if (dd > 25) sa = [pp[0] + dx / dd * 25, camPos[1], pp[2] + dz / dd * 25]; }
+    bharat.update(dt, sa, player.body.pos);
+  }
   // audio
   sfx.cam = camPos;
   if (sfx.ctx && !menuOpen) {

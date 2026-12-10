@@ -11,6 +11,7 @@ const CSS = `
 body:has(#menu:not(.hidden)) #recCard{display:none!important}
 #recCard button[data-a=x]{padding:9px 12px}
 #recCard small,.recRow small{display:block;color:#8d939c;font-weight:500;font-size:11.5px}
+#recCard small.warn,.recRow small.warn{color:#ff9a6b;font-weight:700}
 #recCard button,.recRow button{padding:9px 14px;border-radius:6px;font-weight:700;font-size:13px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);color:#eceef1;min-height:40px}
 #recCard button.go,.recRow button.go{background:var(--accent,#f5c400);border-color:var(--accent,#f5c400);color:#14110a}
 .recRow{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08);font-size:13px;color:#eceef1}
@@ -21,6 +22,8 @@ body:has(#menu:not(.hidden)) #recCard{display:none!important}
 // the container + codec options, best first. mp4/H.264 is the most compatible with editors (CapCut, gallery, YouTube); HEVC is smaller where the device can encode it
 const H264 = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=h264,opus', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
 const HEVC = ['video/mp4;codecs=hvc1,mp4a.40.2', 'video/mp4;codecs=hvc1', 'video/mp4;codecs=hev1', ...H264];
+// "WebM" format: the escape hatch if a device's gallery plays the MP4 without sound (Android always plays WebM with Opus sound)
+const WEBM = ['video/webm;codecs=h264,opus', 'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'];
 const BPP = { small: 0.035, std: 0.06, high: 0.1 };   // bits per pixel per frame: ~16 / ~27 / ~45 MB per minute on a 1960 x 1226 canvas at 30 fps
 const LS = 'crashyard_clips', LC = 'crashyard_rec';
 
@@ -59,15 +62,15 @@ const codecName = (mime) => (/hvc1|hev1/.test(mime) ? 'HEVC' : /avc1|h264/.test(
 export function initRecorder({ canvas, sfx, toast, $, cine }) {
   const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
   const btn = $('bRec'), card = document.createElement('div'); card.id = 'recCard'; document.body.appendChild(card);
-  let cfg = Object.assign({ q: 'std', fps: 30, codec: 'h264', cam: 'keep' }, rd(LC, {}));
-  let clips = rd(LS, []), rec = null, busy = false, timer = 0, memBlobs = {}, listEl = null, infoEl = null;
+  let cfg = Object.assign({ q: 'std', fps: 30, codec: 'h264', cam: 'keep', fmt: 'mp4' }, rd(LC, {}));
+  let clips = rd(LS, []), rec = null, busy = false, timer = 0, memBlobs = {}, listEl = null, infoEl = null, testEl = null;
   const canOPFS = () => typeof Worker !== 'undefined' && !!(navigator.storage && navigator.storage.getDirectory);
   const dir = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('clips', { create: true });
   const persist = () => wr(LS, clips.map((c) => ({ ...c })));
 
   function pickMime() {
     if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
-    for (const m of cfg.codec === 'hevc' ? HEVC : H264) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) { /* try the next one */ } }
+    for (const m of cfg.fmt === 'webm' ? WEBM : cfg.codec === 'hevc' ? HEVC : H264) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) { /* try the next one */ } }
     return '';
   }
   function openWorker(name, keep) {
@@ -80,12 +83,13 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
     });
   }
 
-  async function start() {
+  async function start(opts) {
     if (rec || busy) return; busy = true;
     try {
       if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) { toast('This browser cannot record video (try Chrome)', 'Rec'); return; }
       const fps = cfg.fps, w = canvas.width, h = canvas.height, stream = canvas.captureStream(fps);
-      const as = sfx && sfx.recStream && sfx.recStream(); if (as) for (const t of as.getAudioTracks()) stream.addTrack(t);
+      const as = sfx && sfx.recStream && sfx.recStream(); let hasAudio = false; if (as) for (const t of as.getAudioTracks()) if (t.readyState === 'live') { stream.addTrack(t); hasAudio = true; }
+      const snd0 = sfx && sfx.recState ? sfx.recState() : { state: 'none', muted: false };
       const mime = pickMime(), bps = Math.round(Math.min(30e6, Math.max(1.2e6, w * h * fps * BPP[cfg.q])));
       let mr; const opt = { videoBitsPerSecond: bps, audioBitsPerSecond: 128000 };
       try { mr = new MediaRecorder(stream, mime ? { ...opt, mimeType: mime } : opt); } catch (e) { mr = new MediaRecorder(stream); }
@@ -93,7 +97,11 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
       const name = `CrashYard_${stamp()}_${BUILD}_${w}x${h}.${ext}`, when = Date.now();
       let worker = null, note = '';
       if (canOPFS()) { try { worker = await openWorker(name); } catch (e) { worker = null; note = ' (kept in memory: save it before closing the page)'; } } else note = ' (kept in memory: save it before closing the page)';
-      rec = { mr, stream, name, mime: usedMime, w, h, fps, bps, when, t0: performance.now(), worker, chunks: [], q: Promise.resolve(), bytes: 0, fail: null, gate: 0 };
+      if (snd0.muted) note += ' · SOUND IS OFF, no sound in this clip';
+      else if (!hasAudio) note += ' · no game sound available (tap PLAY first)';
+      rec = { mr, stream, name, mime: usedMime, w, h, fps, bps, when, t0: performance.now(), worker, chunks: [], q: Promise.resolve(), bytes: 0, fail: null, gate: 0, test: !!(opts && opts.test), hasAudio, snd0, pk: 0, live: 0, ticks: 0 };
+      // level meter: how much of the recording really had sound going in (checked ~8 times a second)
+      rec.meter = setInterval(() => { const r = rec; if (!r) return; const p = sfx && sfx.recPeak ? sfx.recPeak() : 0; r.ticks++; if (p > r.pk) r.pk = p; if (p > 0.003) r.live++; }, 120);
       if (worker) worker.onmessage = (e) => { if (e.data.op === 'error') fail(new Error(e.data.msg)); else if (e.data.op === 'wrote') rec && (rec.bytes = e.data.size); };
       mr.ondataavailable = (e) => {
         const r = rec; if (!r || !e.data || !e.data.size) return; r.n = (r.n || 0) + 1;
@@ -121,7 +129,7 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
 
   async function finish() {
     const r = rec; if (!r || r.done) return; r.done = true;
-    clearInterval(timer); btn.classList.remove('rec'); btn.textContent = 'Rec';
+    clearInterval(timer); clearInterval(r.meter); btn.classList.remove('rec'); btn.textContent = 'Rec';
     if (r.cine && cine) { try { cine(false); } catch (e) { /* ignore */ } }
     try { for (const t of r.stream.getTracks()) t.stop(); } catch (e) {}
     if (sfx && sfx.recRelease) sfx.recRelease();
@@ -130,13 +138,16 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
       await r.q;
       if (r.worker) {
         const cl = await new Promise((res) => { const to = setTimeout(() => res({ size: r.bytes }), 20000); r.worker.onmessage = (e) => { if (e.data.op === 'closed') { clearTimeout(to); res(e.data); } }; r.worker.postMessage({ op: 'close', fix: /mp4/.test(r.mime) }); });
-        r.worker.terminate(); size = cl.size; if (cl.fix && cl.fix.ok) r.fixDur = cl.fix.dur; else if (cl.fix) r.fixWhy = cl.fix.reason;
+        r.worker.terminate(); size = cl.size; if (cl.fix && cl.fix.ok) { r.fixDur = cl.fix.dur; r.fixTracks = cl.fix.tracks; } else if (cl.fix) r.fixWhy = cl.fix.reason;
       } else { memBlobs[r.name] = new Blob(r.chunks, { type: r.mime.split(';')[0] }); size = memBlobs[r.name].size; }
     } catch (e) { /* keep the bytes counted so far */ }
     const dur = r.fixDur || (performance.now() - r.t0) / 1000, entry = { name: r.name, t: r.when, dur, size, mime: r.mime, w: r.w, h: r.h, fps: r.fps, store: r.worker ? 'opfs' : 'mem', fixed: !!r.fixDur };
+    const sn = sfx && sfx.recState ? sfx.recState() : { state: 'none', muted: false };
+    entry.snd = { track: r.hasAudio, pk: r.pk, live: r.ticks ? r.live / r.ticks : 0, ctx: sn.state, muted: r.snd0.muted || sn.muted, file: r.fixTracks == null ? null : r.fixTracks >= 2 };
     clips = clips.filter((c) => c.name !== r.name); clips.unshift(entry); persist();
     if (r.fixWhy) toast('Clip saved, but its length header could not be fixed: ' + r.fixWhy, 'Rec');
-    rec = null; refresh(); showCard(entry);
+    rec = null; refresh();
+    if (r.test) { card.style.display = 'none'; verify(entry); } else showCard(entry);
   }
 
   async function getFile(c) {
@@ -164,9 +175,36 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
   }
 
   const info = (c) => `${c.dur != null ? mmss(c.dur) : 'unfinished'} · ${c.size ? mb(c.size) : '?'} · ${codecName(c.mime || '')} · ${c.w}x${c.h} · ${c.fps} fps`;
+  // what the meter saw while recording: did game sound really go into the clip?
+  const dB = (v) => (v > 0 ? Math.round(20 * Math.log10(v)) : -99);
+  function sndLine(c) {
+    const s = c.snd; if (!s) return '';
+    if (s.muted) return { ok: false, t: 'No sound: the Sound button was off' };
+    if (!s.track) return { ok: false, t: 'No sound: game sound was not started (tap PLAY first)' };
+    if (s.ctx !== 'running') return { ok: false, t: 'No sound: the browser had paused the game audio' };
+    if (s.live < 0.05) return { ok: false, t: `No sound: nothing was playing (peak ${dB(s.pk)} dB)` };
+    if (s.file === false) return { ok: false, t: 'No sound in the file: this device recorded the picture only (set Format to WebM)' };
+    return { ok: true, t: `Sound OK (peak ${dB(s.pk)} dB)` };
+  }
+  const sndHtml = (c) => { const s = sndLine(c); return s ? `<small class="${s.ok ? '' : 'warn'}">${s.t}</small>` : ''; };
+  // Sound test: records 3 s, then opens the finished file again and listens to it (decodes the audio inside the file), so the result is about the real file, not about the game
+  async function verify(c) {
+    const out = testEl, say = (t) => { if (out) out.textContent = t; toast(t, 'Sound test'); };
+    try {
+      const f = await getFile(c); if (!f) { say('Sound test: the test clip could not be read back'); return; }
+      const buf = await f.arrayBuffer(), AC = window.AudioContext || window.webkitAudioContext, ac = new AC();
+      let ab; try { ab = await ac.decodeAudioData(buf); } finally { try { ac.close(); } catch (e) { /* closed */ } }
+      let pk = 0; for (let ch = 0; ch < ab.numberOfChannels; ch++) { const d = ab.getChannelData(ch); for (let i = 0; i < d.length; i += 3) { const v = Math.abs(d[i]); if (v > pk) pk = v; } }
+      const live = sndLine(c), fmt = `${codecName(c.mime)} ${/mp4/.test(c.mime) ? 'MP4' : 'WebM'}`;
+      if (pk > 0.003) say(`Sound test: the file HAS sound (peak ${dB(pk)} dB, ${ab.duration.toFixed(1)} s, ${fmt}). If your gallery still plays it silent, set Format to WebM below.`);
+      else if (live && live.ok) say(`Sound test: game sound was fine but the saved file is SILENT (${fmt}). Set Format to WebM below and test again.`);
+      else say(`Sound test: ${live ? live.t : 'no sound reached the recorder'}.`);
+    } catch (e) { say(`Sound test: could not open the file to listen (${(e && e.name) || 'error'}); ${sndLine(c).t || ''}`); }
+    try { await del(c); } catch (e) { /* ignore */ }
+  }
   function showCard(c) {
     card.dataset.name = c.name; card.style.display = 'flex';
-    card.innerHTML = `<div>Clip ready<small>${info(c)}</small></div><button class="go" data-a="save">Save</button><button data-a="share">Share</button><button data-a="x">✕</button>`;
+    card.innerHTML = `<div>Clip ready<small>${info(c)}</small>${sndHtml(c)}</div><button class="go" data-a="save">Save</button><button data-a="share">Share</button><button data-a="x">✕</button>`;
     card.onclick = (e) => { const a = e.target.closest('button'); if (!a) return; e.stopPropagation(); if (a.dataset.a === 'save') save(c); else if (a.dataset.a === 'share') share(c); else card.style.display = 'none'; };
     card.onpointerdown = (e) => e.stopPropagation();
   }
@@ -188,7 +226,7 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
     listEl.innerHTML = clips.length ? '' : '<div class="note">No clips yet. Tap Rec in the game to start, tap it again to stop.</div>';
     for (const c of clips) {
       const row = document.createElement('div'); row.className = 'recRow';
-      row.innerHTML = `<div><b>${c.name}</b><small>${info(c)}</small></div><div class="bt"><button class="go" data-a="save">Save</button><button data-a="share">Share</button><button data-a="del">Delete</button></div>`;
+      row.innerHTML = `<div><b>${c.name}</b><small>${info(c)}</small>${sndHtml(c)}</div><div class="bt"><button class="go" data-a="save">Save</button><button data-a="share">Share</button><button data-a="del">Delete</button></div>`;
       row.onclick = (e) => { const a = e.target.closest('button'); if (!a) return; if (a.dataset.a === 'save') save(c); else if (a.dataset.a === 'share') share(c); else del(c); };
       listEl.appendChild(row);
     }
@@ -208,15 +246,19 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
 <div class="seg" id="recF"><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
 <div class="seg" id="recM"><button data-v="keep">Keep my camera</button><button data-v="cine">Cinematic (auto shots)</button></div>
 <div class="seg" id="recC"><button data-v="h264">H.264 (works everywhere)</button><button data-v="hevc">HEVC (smaller, if this device can)</button></div>
+<div class="seg" id="recX"><button data-v="mp4">Format: MP4 (best for editing)</button><button data-v="webm">Format: WebM (if MP4 has no sound)</button></div>
+<div class="seg" id="recS"><button id="recT">Test sound (3 s)</button></div>
+<div class="note" id="recTest"></div>
 <div class="note" id="recInfo"></div><div id="recList"></div>`;
     const note = sheet.querySelector('.note'); sheet.insertBefore(box, note);
-    listEl = box.querySelector('#recList'); infoEl = box.querySelector('#recInfo');
+    listEl = box.querySelector('#recList'); infoEl = box.querySelector('#recInfo'); testEl = box.querySelector('#recTest');
     const seg = (id, key) => { const el = box.querySelector(id), sync = () => [...el.children].forEach((b) => b.classList.toggle('sel', String(cfg[key]) === b.dataset.v)); [...el.children].forEach((b) => { b.onclick = () => { cfg[key] = isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v; wr(LC, cfg); sync(); }; }); sync(); };
-    seg('#recQ', 'q'); seg('#recF', 'fps'); seg('#recC', 'codec'); seg('#recM', 'cam');
+    seg('#recQ', 'q'); seg('#recF', 'fps'); seg('#recC', 'codec'); seg('#recM', 'cam'); seg('#recX', 'fmt');
+    box.querySelector('#recT').onclick = () => { if (rec) { toast('Stop the recording first', 'Rec'); return; } if (testEl) testEl.textContent = 'Sound test: recording 3 seconds - keep the game sound on and, if you like, drive a little'; { const g = $('go'); if (g) g.click(); } start({ test: true }); setTimeout(() => { if (rec && rec.test) stop(); }, 3000); };
     for (const id of ['nSet', 'bSet']) { const e = $(id); if (e) e.addEventListener('click', () => refresh()); }
   }
   refresh();
   addEventListener('pagehide', () => { try { if (rec && rec.mr.state !== 'inactive') rec.mr.stop(); } catch (e) {} });
 
-  return { toggle: () => (rec ? stop() : start()), start, stop, isRec: () => !!rec, dbg: () => rec && { bytes: rec.bytes, chunks: rec.n || 0, state: rec.mr.state }, clips: () => clips, save, cfg: () => cfg };
+  return { toggle: () => (rec ? stop() : start()), start, stop, test: () => { start({ test: true }); setTimeout(() => { if (rec && rec.test) stop(); }, 3000); }, isRec: () => !!rec, dbg: () => rec && { bytes: rec.bytes, chunks: rec.n || 0, state: rec.mr.state }, clips: () => clips, save, cfg: () => cfg };
 }

@@ -25,8 +25,29 @@ export class Sfx {
     this.buildLoops();
   }
   // the video recorder taps the final mix (after the compressor) only while a clip is being recorded; muted sound records as silence
-  recStream() { if (!this.ctx || !this.comp) return null; try { if (!this.recDest) this.recDest = this.ctx.createMediaStreamDestination(); this.comp.connect(this.recDest); return this.recDest.stream; } catch (e) { return null; } }
-  recRelease() { try { if (this.recDest) this.comp.disconnect(this.recDest); } catch (e) { /* already released */ } }
+  // The clip gets its own limiter (peaks stay under full scale, so the recorded sound does not crackle) and a level meter, so the recorder can tell whether any sound really reached the file.
+  recStream() {
+    if (!this.ctx || !this.comp) return null;
+    try {
+      const c = this.ctx;
+      this.recRelease();
+      // a fresh destination for every clip: the recorder stops its tracks when a clip ends, and a stopped track would give every later clip silence
+      this.recDest = c.createMediaStreamDestination();
+      const lim = (this.recLim = c.createDynamicsCompressor());
+      lim.threshold.value = -6; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+      this.recAn = c.createAnalyser(); this.recAn.fftSize = 1024; this.recBuf = new Float32Array(1024);
+      lim.connect(this.recDest); lim.connect(this.recAn);
+      if (c.state !== 'running') c.resume();
+      this.comp.connect(lim); return this.recDest.stream;
+    } catch (e) { return null; }
+  }
+  recRelease() {
+    try { if (this.recLim) { this.comp.disconnect(this.recLim); this.recLim.disconnect(); } } catch (e) { /* already released */ }
+    this.recLim = null; this.recDest = null; this.recAn = null;
+  }
+  // largest absolute sample of the last ~20 ms going into the clip (0 = silence)
+  recPeak() { if (!this.recAn) return 0; this.recAn.getFloatTimeDomainData(this.recBuf); let p = 0; for (let i = 0; i < this.recBuf.length; i++) { const v = Math.abs(this.recBuf[i]); if (v > p) p = v; } return p; }
+  recState() { return { state: this.ctx ? this.ctx.state : 'none', muted: !!this.muted }; }
   setVolume(v) { this.vol = v; if (this.master) this.master.gain.value = this.muted ? 0 : v; }
   mute(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : this.vol; }
   noise(loop = true) { const s = this.ctx.createBufferSource(); s.buffer = this.noiseBuf; s.loop = loop; return s; }

@@ -82,12 +82,13 @@ export function createDirector({ gAt, ray }) {
     },
   };
 
-  let cur = null, sh = null, name = '', shotT = 0, shotLen = 5, hist = [], lastPos = null, lastImpact = 0, sinceCut = 0, hitWait = 0;
+  let cur = null, sh = null, name = '', shotT = 0, shotLen = 5, hist = [], lastPos = null, lastImpact = 0, sinceCut = 0, hitWait = 0, fpsS = 60;
   const out = { eye: [0, 0, 0], look: [0, 0, 0], fov: 55, shot: '' };
 
   function choose(s) {
     const fast = s.speed > 14, idle = s.speed < 2.5;
     const w = { chase: fast ? 1 : 0.3, low: fast ? 1.2 : 0.7, front: fast ? 0.9 : 0.5, orbit: idle ? 1.4 : 0.35, drone: 0.9, flyby: s.speed >= 7 ? 1.1 : 0, hood: s.hood && !idle ? 0.5 : 0 };
+    if (fpsS < 35) { w.flyby *= 0.25; w.chase *= 1.5; w.low *= 1.3; }     // on a slow frame rate a fixed camera watching a fast car judders; shots that travel with the car look smoother
     for (const k of hist) if (k in w) w[k] *= 0.25;     // do not repeat what was just shown
     const last = hist[hist.length - 1]; if (last in w) w[last] = 0;
     let tot = 0; for (const k in w) tot += w[k];
@@ -108,6 +109,7 @@ export function createDirector({ gAt, ray }) {
     force(s, key) { if (SHOTS[key]) cut(s, key); },     // for tests / future scene scripts
     update(dt, s) {
       if (!cur) this.begin(s);
+      fpsS += (Math.min(1 / Math.max(dt, 1e-3), 120) - fpsS) * Math.min(1, dt * 0.5);
       dt = Math.min(dt, 0.1); shotT += dt; sinceCut += dt;
       const jumped = lastPos && len3(sub(s.pos, lastPos)) > 30; lastPos = s.pos.slice();       // repair / teleport: new scene, new shot
       if ((s.impact || 0) > 0.55 && lastImpact <= 0.55) hitWait = 1.5; lastImpact = s.impact || 0;     // a hit asks for the close shot; it waits a moment if we just cut

@@ -295,6 +295,10 @@ export class Renderer {
     // rotation-only view: eye at origin, look along (target - eye)
     const f = [cam.target[0] - cam.eye[0], cam.target[1] - cam.eye[1], cam.target[2] - cam.eye[2]];
     m4.lookAt(this.view, [0, 0, 0], f, cam.up || [0, 1, 0]);
+    // a camera cut (view turned more than ~25 degrees in one frame, or the zoom jumped) starts the TAA history afresh, so the old shot never smears into the new one
+    { const fl = Math.hypot(f[0], f[1], f[2]) || 1, fx = f[0] / fl, fy = f[1] / fl, fz = f[2] / fl, p = this._pf;
+      if (p && (fx * p[0] + fy * p[1] + fz * p[2] < 0.906 || Math.abs(cam.fov / this._pfov - 1) > 0.3)) this._cut = true;
+      this._pf = [fx, fy, fz]; this._pfov = cam.fov; }
     if (cam.roll) {
       const c = Math.cos(cam.roll), s = Math.sin(cam.roll);
       const r = m4.create(); r[0] = c; r[1] = s; r[4] = -s; r[5] = c;
@@ -564,7 +568,8 @@ export class Renderer {
       T[12] = this.eye[0] - this.prevEye[0]; T[13] = this.eye[1] - this.prevEye[1]; T[14] = this.eye[2] - this.prevEye[2];
       m4.mul(this._tmp, T, this.invVPU); m4.mul(this.reproj, this.prevVPU, this._tmp);
       let k = this.histOk ? 0.9 : 0;
-      if (Math.abs(T[12]) + Math.abs(T[13]) + Math.abs(T[14]) > 60) k = 0;   // teleport / camera cut
+      if (Math.abs(T[12]) + Math.abs(T[13]) + Math.abs(T[14]) > 60 || this._cut) k = 0;   // teleport / camera cut
+      this._cut = false;
       const P = this.progs.taa, u = P.u;
       gl.bindFramebuffer(gl.FRAMEBUFFER, H[cur].fb);
       gl.viewport(0, 0, this.outW, this.outH);
