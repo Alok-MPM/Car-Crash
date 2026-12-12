@@ -761,7 +761,15 @@ function setScale(v) {
   r.dprScale = v; resize();
   S.dyn = +v.toFixed(3); S.dynQ = S.quality; save();
 }
-const perfLab = new PerfLab({ r, S, ctx, fx, world, getScene: () => scene, resize, setLod2, hideMenu: (h) => { $('menu').style.visibility = h ? 'hidden' : ''; } });
+const perfLab = new PerfLab({ r, S, ctx, fx, world, getScene: () => scene, resize, setLod2, hideMenu: (h) => { $('menu').style.visibility = h ? 'hidden' : ''; },
+  gameCam: (on) => { menuOpen = !on; },       // the camera test must look through the real game cameras, not the garage showroom camera
+  camRows: () => {                           // every camera the player or the film director can use; each row switches to it and back
+    const prev = camMode, rows = [];
+    const mk = (name, n, shot) => rows.push([name, () => { setCam(n); if (shot) { const d = dirOf(); d.hold(true); d.force(dirSubject(), shot); } return () => { if (shot) dirOf().hold(false); setCam(prev); }; }]);
+    mk('Camera: Chase', 0); mk('Camera: Far chase', 1); mk('Camera: TV', 5);
+    for (const [k, n] of [['establish', 'Cinematic: establishing (high, wide)'], ['low', 'Cinematic: low side'], ['front', 'Cinematic: front low'], ['orbit', 'Cinematic: orbit'], ['drone', 'Cinematic: drone'], ['flyby', 'Cinematic: flyby'], ['hood', 'Cinematic: hood'], ['impact', 'Cinematic: impact (close)']]) mk('Camera: ' + n, 6, k);
+    return rows;
+  } });
 let warmUntil = 0;   // no start-up lock: the load governor already ignores one-off hitches (dt > 0.09), so detail scales from the first frame
 let acc = 0, last = 0, hudAcc = 0, fpsAvg = 16, lowT = 0, highT = 0;
 let engineT = 0;

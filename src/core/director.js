@@ -82,7 +82,7 @@ export function createDirector({ gAt, ray }) {
     },
   };
 
-  let cur = null, sh = null, name = '', shotT = 0, shotLen = 5, hist = [], lastPos = null, lastImpact = 0, sinceCut = 0, hitWait = 0, fpsS = 60;
+  let cur = null, sh = null, name = '', shotT = 0, shotLen = 5, hist = [], lastPos = null, lastImpact = 0, sinceCut = 0, hitWait = 0, fpsS = 60, held = false;
   const out = { eye: [0, 0, 0], look: [0, 0, 0], fov: 55, shot: '' };
 
   function choose(s) {
@@ -106,7 +106,8 @@ export function createDirector({ gAt, ray }) {
     // start a sequence: always opens with the establishing shot
     begin(s) { hist = []; lastPos = null; lastImpact = s.impact || 0; cut(s, 'establish'); },
     next(s) { cut(s, choose(s)); },
-    force(s, key) { if (SHOTS[key]) cut(s, key); },     // for tests / future scene scripts
+    force(s, key) { if (SHOTS[key]) cut(s, key); },
+    hold(on) { held = !!on; },                           // freeze the current shot (used by the on-device camera test)     // for tests / future scene scripts
     update(dt, s) {
       if (!cur) this.begin(s);
       fpsS += (Math.min(1 / Math.max(dt, 1e-3), 120) - fpsS) * Math.min(1, dt * 0.5);
@@ -114,11 +115,12 @@ export function createDirector({ gAt, ray }) {
       const jumped = lastPos && len3(sub(s.pos, lastPos)) > 30; lastPos = s.pos.slice();       // repair / teleport: new scene, new shot
       if ((s.impact || 0) > 0.55 && lastImpact <= 0.55) hitWait = 1.5; lastImpact = s.impact || 0;     // a hit asks for the close shot; it waits a moment if we just cut
       hitWait = Math.max(0, hitWait - dt); const hit = hitWait > 0 && sinceCut > 0.45;
-      if (jumped) cut(s, 'establish');
+      if (held) { /* a test holds one shot: no automatic cuts */ }
+      else if (jumped) cut(s, 'establish');
       else if (hit && name !== 'impact') { hitWait = 0; cut(s, 'impact'); }
       else if (shotT > shotLen || (sh && sh.done) || (cur.needSpeed && s.speed < cur.needSpeed * 0.4 && shotT > 1.5)) cut(s, choose(s));
-      let r = cur.step(dt, s, shotT, clamp(shotT / shotLen, 0, 1), sh);
-      if (!r) { cut(s, choose(s)); r = cur.step(dt, s, shotT, 0, sh); if (!r) r = { eye: add(s.pos, [0, 3, -8]), look: s.pos, fov: 58 }; }
+      let r = cur.step(dt, s, shotT, held ? 0.5 : clamp(shotT / shotLen, 0, 1), sh);
+      if (!r) { cut(s, held ? name : choose(s)); r = cur.step(dt, s, shotT, 0, sh); if (!r) r = { eye: add(s.pos, [0, 3, -8]), look: s.pos, fov: 58 }; }
       const e = groundSafe(clear(r.eye.slice(), s));
       out.eye = e; out.look = r.look; out.fov = r.fov; out.shot = cur.label;
       return out;

@@ -40,3 +40,9 @@ In-game recorder with correct clip length, auto director (Cinematic camera), sou
 2. Garage table + `tune` with the visible tuning sequence.
 3. Relay + connector (pairing, queue, short results).
 4. `film` with recipes, and construction stage events once the soil module is in.
+
+## Camera lag investigation (2026-12-12, pkg23)
+- Tablet report: TV cam and Cinematic lag, chase cam and plain recording are fine.
+- Measured off-device (headless Chromium, software GL): draw calls, triangles, shadow draws, ground streaming, director CPU time, and TAA still-vs-moving path show NO extra cost for TV / cinematic compared with the chase cam. So the cause cannot be read from the sandbox.
+- pkg23 adds the answer-on-the-device tool: Garage > Settings > Perf Lab now first times every camera (chase, far chase, TV, 8 cinematic shots) with the same car in the same place, then times each feature (shadows, grass, trees, buildings, soil, resolution, TAA...) inside the slowest camera. One screenshot of that table tells which camera is slow and what makes it slow.
+- Small safe changes kept from pkg22: ground streaming anchor stays near the car for TV / cinematic cameras, TAA history restarts on camera cuts, director prefers following shots when the frame rate is low.
