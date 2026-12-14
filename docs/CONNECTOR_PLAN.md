@@ -13,8 +13,8 @@ Cars, engines, tuning parts, and for each its power, weight, price and limits. S
 
 ## Tools (few, small, on purpose: tool text costs tokens in every chat)
 1. `connect(code)`: returns the garage table and the rules for talking to the player.
-2. `tune(plan)`: one call carries the whole tuning order (parts in sequence with a one-line caption each). The game checks every number against the car's limits (Claude cannot break the game) and then plays it slowly on screen: one part at a time, caption on top, so the player watches the work.
-3. `film(plan)`: shots (name, subject, seconds), start/stop recording, plus "recipes" such as "film every construction stage for 15 s with these shots".
+2. ~~`tune(plan)`~~ **dropped (2026-12-13)**: Alok has tuning/engines built separately on another account. The connector no longer needs it; it can be added later if that module's results are exposed.
+3. `film(plan)`: shots (name, subject, seconds), start/stop recording, plus "recipes" such as "film every construction stage for 15 s with these shots". The game side of the construction recipes exists since pkg24 (`__game.film`, see docs/FILM_CONTRACT.md): `film.cfg` (auto-film, speed, clip length), `film.status()`, `film.runStage(siteId, stage)`, `film.retake(label, shots)`, `film.checkpoint`, `film.selfTest(siteId)`, `film.hist`. The connector only has to call these and read back the one-line results; it adds no film logic of its own.
 4. `status()`: short state (car, speed, recording, last clip). No pictures unless asked.
 Results are one line ("6 shots, 38 s, saved 14 MB").
 
@@ -37,7 +37,7 @@ In-game recorder with correct clip length, auto director (Cinematic camera), sou
 
 ## Order of work
 1. Recording sound and lag (done in pkg22, needs the tablet test).
-2. Garage table + `tune` with the visible tuning sequence.
+2. Garage table (`tune` dropped, see above).
 3. Relay + connector (pairing, queue, short results).
 4. `film` with recipes, and construction stage events once the soil module is in.
 
@@ -46,3 +46,7 @@ In-game recorder with correct clip length, auto director (Cinematic camera), sou
 - Measured off-device (headless Chromium, software GL): draw calls, triangles, shadow draws, ground streaming, director CPU time, and TAA still-vs-moving path show NO extra cost for TV / cinematic compared with the chase cam. So the cause cannot be read from the sandbox.
 - pkg23 adds the answer-on-the-device tool: Garage > Settings > Perf Lab now first times every camera (chase, far chase, TV, 8 cinematic shots) with the same car in the same place, then times each feature (shadows, grass, trees, buildings, soil, resolution, TAA...) inside the slowest camera. One screenshot of that table tells which camera is slow and what makes it slow.
 - Small safe changes kept from pkg22: ground streaming anchor stays near the car for TV / cinematic cameras, TAA history restarts on camera cuts, director prefers following shots when the frame rate is low.
+
+## Construction film system (2026-12-14, pkg24)
+- Built: a site contract (docs/FILM_CONTRACT.md), a film controller (one clip per stage, establishing and reveal shots, worker/machine following, time-lapse, retakes from checkpoints, a repeatability self-test, a clip log and .srt captions) and a clearly labelled placeholder site (coloured boxes) to try it on the tablet. Settings > Construction films.
+- Not built: the real construction module (other account). The connector will drive `film` the same way the Settings buttons do.

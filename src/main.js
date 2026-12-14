@@ -16,6 +16,8 @@ import { Bharat, HOME } from './engines/bharat/bharat.js';
 import { initBharatUI } from './ui/bharatui.js';
 import { initRecorder } from './ui/recorder.js';
 import { createDirector } from './core/director.js';
+import { createFilm } from './core/film.js';
+import { createDemoSite } from './core/filmdemo.js';
 
 const $ = (id) => document.getElementById(id);
 const isTouch = matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window;
@@ -360,11 +362,13 @@ function dirSubject() {
   subj.hood = () => { const eye = b.toWorld([0, g.H * 0.55, -g.L * 0.12]), f = [-R[6], -R[7], -R[8]]; return { eye, look: [eye[0] + f[0] * 20, eye[1] + f[1] * 20 - 0.5, eye[2] + f[2] * 20] }; };
   return subj;
 }
-function setCam(n) { camMode = n; tvPos = null; if (n === 6 && player) dirOf().begin(dirSubject()); }
+// the film camera follows a construction site while a site clip is rolling (core/film.js), the player's car otherwise
+const curSubject = () => (film.active() && film.subject() ? film.subject() : dirSubject());
+function setCam(n) { camMode = n; tvPos = null; if (n === 6 && player) dirOf().begin(curSubject()); }
 function cycleCam() { setCam((camMode + 1) % CAMS.length); toast(CAMS[camMode] + ' cam', camMode === 6 ? 'tap the screen for the next shot' : ''); }
 let dragging = false, dragId = -1, lastX = 0, lastY = 0, tapX = 0, tapY = 0, tapT = 0;
 $('gl').addEventListener('pointerdown', (e) => { dragging = true; dragId = e.pointerId; lastX = tapX = e.clientX; lastY = tapY = e.clientY; tapT = performance.now(); });
-addEventListener('pointerup', (e) => { if (e.pointerId === dragId) { dragging = false; if (camMode === 6 && player && !menuOpen && performance.now() - tapT < 450 && Math.hypot(e.clientX - tapX, e.clientY - tapY) < 12) dirOf().next(dirSubject()); } });
+addEventListener('pointerup', (e) => { if (e.pointerId === dragId) { dragging = false; if (camMode === 6 && player && !menuOpen && performance.now() - tapT < 450 && Math.hypot(e.clientX - tapX, e.clientY - tapY) < 12) dirOf().next(curSubject()); } });
 addEventListener('pointercancel', (e) => { if (e.pointerId === dragId) dragging = false; });
 addEventListener('pointermove', (e) => {
   if (!dragging || e.pointerId !== dragId) return;
@@ -435,7 +439,7 @@ function updateCamera(dt) {
     eye = [cp[0] + Math.sin(orbitYaw) * Math.cos(orbitPitch) * d, cp[1] + 0.4 + Math.sin(orbitPitch) * d, cp[2] + Math.cos(orbitYaw) * Math.cos(orbitPitch) * d];
     look = [cp[0], cp[1] + 0.5, cp[2]];
   } else if (camMode === 6) {
-    const o = dirOf().update(dt, dirSubject()); eye = [o.eye[0], o.eye[1], o.eye[2]]; look = o.look; camFov = o.fov;
+    const o = dirOf().update(dt, curSubject()); eye = [o.eye[0], o.eye[1], o.eye[2]]; look = o.look; camFov = o.fov;
   } else {
     if (!tvPos || dist3(tvPos, cp) > 90) { const a = camYaw + 0.9 + Math.random() * 0.6, tx = cp[0] + Math.sin(a) * 55 + b.v[0] * 1.2, tz = cp[2] + Math.cos(a) * 55 + b.v[2] * 1.2; tvPos = [tx, gAt(tx, tz) + 2.5 + Math.random() * 2, tz]; }
     eye = tvPos; look = [cp[0], cp[1] + 0.6, cp[2]];
@@ -449,6 +453,7 @@ function updateCamera(dt) {
   if (c.vehicle.speed > 60 && (camMode === 2 || camMode === 3)) { const j = (c.vehicle.speed - 60) * 0.0006; eye[1] += (Math.random() - 0.5) * j; }
   eye[1] = Math.max(eye[1], gAt(eye[0], eye[2]) + 0.35);
   camPos = eye; camLook = look;
+  if (film.active()) film.setView(camPos, camLook);
 }
 const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
@@ -742,7 +747,64 @@ const tap = (id, fn) => { const el = $(id); el.addEventListener('pointerdown', (
 }
 tap('bWalk', toggleWalk); tap('bCar', backToCar); tap('bMenu', toggleMenu); tap('bCam', cycleCam); tap('bRep', repair); tap('bSpawn', spawnAhead); tap('bStreet', gotoStreet); tap('bCity', gotoCity); tap('bTod', nextTod); tap('bSlow', toggleSlow); tap('bSnd', toggleSound);
 let camBeforeRec = null;   // recording option "Cinematic": the director films while recording, then the player's own camera comes back
-const rec = initRecorder({ canvas: $('gl'), sfx, toast, $, cine: (on) => { if (on) { camBeforeRec = camMode; if (camMode !== 6) setCam(6); } else if (camBeforeRec !== null) { setCam(camBeforeRec); camBeforeRec = null; } } }); tap('bRec', () => rec.toggle());   // in-game video recorder (the game's own canvas + sound, written straight to the device)
+const rec = initRecorder({ canvas: $('gl'), sfx, toast, $, cine: (on) => { if (on) { camBeforeRec = camMode; if (camMode !== 6) setCam(6); } else if (camBeforeRec !== null) { setCam(camBeforeRec); camBeforeRec = null; } } }); tap('bRec', () => rec.toggle());
+let camBeforeFilm = null, pillOn = false, pillTxt = '';
+const film = createFilm({
+  rec, toast, dirOf,
+  camOn: (on) => { if (on) { camBeforeFilm = camMode; setCam(6); } else if (camBeforeFilm !== null) { setCam(camBeforeFilm); camBeforeFilm = null; } },
+  gAt, ray: (o, d, L) => world.raycastStatic(o, d, L),
+  groundReady: (x, z) => (bharat && bharat.on ? bharat.groundReady(x, z) : true),
+  playerPos: () => (player ? player.body.pos : null),
+  busy: () => menuOpen || perfLab.active || !!(lab && lab.active),
+});
+// ---- Settings > Construction films: the controls for the film system (core/film.js)
+function initFilmUI() {
+  const sheet = $('setSheet'); if (!sheet) return;
+  const box = document.createElement('div');
+  box.innerHTML = `<label class="t">Construction films</label>
+<div class="note">A clip for every construction stage, filmed by itself (cameras follow the work).</div>
+<div class="seg" id="flA"><button data-v="0">Auto-film OFF</button><button data-v="1">Auto-film ON</button></div>
+<div class="note">Speed of the building work in the clip (time-lapse).</div>
+<div class="seg" id="flS"><button data-v="auto">Auto</button><button data-v="1">Real time</button><button data-v="4">4x</button><button data-v="16">16x</button></div>
+<div class="note">Auto aims at a clip about this long:</div>
+<div class="seg" id="flL"><button data-v="30">30 s</button><button data-v="60">60 s</button><button data-v="120">2 min</button></div>
+<div class="seg"><button id="flChk">Check module</button><button id="flDemo">Add placeholder site</button><button id="flRun">Start and film next stage</button></div>
+<div class="note" id="flInfo" style="white-space:pre-wrap"></div>`;
+  const anchor = sheet.querySelector('#recList'); (anchor ? anchor.parentNode.parentNode : sheet).insertBefore(box, anchor ? anchor.parentNode.nextSibling : sheet.querySelector('.note'));
+  const info = box.querySelector('#flInfo');
+  const seg = (id, key, conv) => { const el = box.querySelector(id), sync = () => [...el.children].forEach((b) => b.classList.toggle('sel', String(conv ? conv.get(film.cfg[key]) : film.cfg[key]) === b.dataset.v)); [...el.children].forEach((b) => { b.onclick = () => { film.cfg[key] = conv ? conv.set(b.dataset.v) : (isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v); film.saveCfg(); sync(); show(); }; }); sync(); };
+  const bool = { get: (v) => (v ? '1' : '0'), set: (v) => v === '1' };
+  seg('#flA', 'auto', bool); seg('#flS', 'speed'); seg('#flL', 'clipSecs');
+  const show = () => {
+    const L = [...film.sites.values()].map((E) => film.reportText(E.site, E.report) + `\n  stage now: ${E.stage || '-'} (#${E.stageNo})${E.running ? ' · running' : ''}`);
+    const rec2 = film.status().filming;
+    info.textContent = (L.length ? L.join('\n\n') : 'No construction site in the world yet. It appears here when the construction module is added. You can try the film system with the placeholder site (plain boxes, not the real construction).') + (rec2 ? `\n\nFilming now: ${rec2.stage} (${rec2.phase}, ${rec2.t}s)` : '');
+    box.querySelector('#flDemo').textContent = film.sites.has('demo1') ? 'Remove placeholder site' : 'Add placeholder site';
+  };
+  box.querySelector('#flChk').onclick = () => {
+    if (!film.sites.size) { show(); return; }
+    const out = []; for (const E of film.sites.values()) { const r = film.selfTest(E.id); out.push(r.text); }
+    info.textContent = out.join('\n\n');
+  };
+  box.querySelector('#flDemo').onclick = () => {
+    if (film.sites.has('demo1')) { film.unregister('demo1'); show(); return; }
+    if (!player) return;
+    const b = player.body, R = b.R, fx = -R[6], fz = -R[8], l = Math.hypot(fx, fz) || 1, x = b.pos[0] + fx / l * 70, z = b.pos[2] + fz / l * 70;
+    const site = createDemoSite({ gAt, x, z, front: Math.atan2(-fx, -fz) });
+    const rr = film.register(site);
+    info.textContent = rr.report + '\n\nPlaceholder site is 70 m ahead of the car. Tap "Start and film next stage" here (it closes this panel and starts the first stage).';
+  };
+  box.querySelector('#flRun').onclick = async () => {
+    const E = film.any(); if (!E) { show(); return; }
+    const st = E.site.nextStage ? E.site.nextStage() : '';
+    if (!st || !E.site.begin) { info.textContent = 'No stage is waiting to be started here. With Auto-film ON, every stage that starts by itself is filmed from its start.'; return; }
+    openSheet(null); $('go').click();
+    const r = await film.runStage(E.id, st); if (!r.ok) toast(r.why, 'Film');
+  };
+  for (const id of ['nSet', 'bSet']) { const e = $(id); if (e) e.addEventListener('click', show); }
+  show();
+}
+initFilmUI();   // in-game video recorder (the game's own canvas + sound, written straight to the device)
 
 // ---------- frame loop ----------
 const H = 1 / 120;
@@ -819,6 +881,7 @@ function wakeWatchers() {
     pts.push({ x: b.pos[0], z: b.pos[2], x2: b.pos[0] + vx * k, z2: b.pos[2] + vz * k, r: 2.6 });   // 2.6 m = half the diagonal of a car: its nose and corners are inside
     if (c === player) foci.push({ x: b.pos[0], z: b.pos[2], vx, vz });
   }
+  for (const q of film.watch(player ? player.body.pos : null)) pts.push(q);       // a construction site keeps its own area awake
   if (person.active) { const q = person.body.pos, pv = person.body.v, ps = Math.hypot(pv[0], pv[2]), pk = ps > 0.5 ? Math.min(8, Math.max(1.5, ps * 0.25)) / ps : 0; pts.push({ x: q[0], z: q[2], x2: q[0] + pv[0] * pk, z2: q[2] + pv[2] * pk, r: 2.2 }); foci.push({ x: q[0], z: q[2], vx: person.body.v[0], vz: person.body.v[2] }); }
   scene.structures.updateDormancy(pts);
   scene.watchProps(pts);
@@ -918,6 +981,8 @@ function frame(t) {
   if (slowT > 0) slowT -= dt;
   if (bharat) bharat.preFrame(player.body.pos);       // re-centre the world when the player is 7 km from the origin
   const _t0 = performance.now();
+  film.tick(dt, dtRaw);
+  if (film.active() || pillOn) { const el = $('filmPill'); if (el) { const t = film.active() ? film.label() : ''; if (t !== pillTxt) { pillTxt = t; pillOn = !!t; el.style.display = t ? 'block' : 'none'; if (t) el.innerHTML = '<b>●</b>' + t; } } }
   watchBuildings();
   stepPhysics(dt);
   const _t1 = performance.now();
@@ -978,7 +1043,9 @@ function frame(t) {
   if (bharat) {
     // ground streaming follows the camera, but a TV / cinematic camera cuts and flies far from the car: its streaming anchor stays within 25 m of the car, so a cut never makes the ground window jump and rebuild
     let sa = camPos;
-    if (camMode === 5 || camMode === 6) { const pp = player.body.pos, dx = camPos[0] - pp[0], dz = camPos[2] - pp[2], dd = Math.hypot(dx, dz); if (dd > 25) sa = [pp[0] + dx / dd * 25, camPos[1], pp[2] + dz / dd * 25]; }
+    const fa = film.anchor(camPos);                  // a site clip (or the moments before it) keeps the ground, shadows and physics ready AT THE SITE, wherever the car is
+    if (fa) sa = fa;
+    else if (camMode === 5 || camMode === 6) { const pp = player.body.pos, dx = camPos[0] - pp[0], dz = camPos[2] - pp[2], dd = Math.hypot(dx, dz); if (dd > 25) sa = [pp[0] + dx / dd * 25, camPos[1], pp[2] + dz / dd * 25]; }
     bharat.update(dt, sa, player.body.pos);
   }
   // audio
@@ -993,12 +1060,13 @@ function frame(t) {
   // render
   r.time = now;
   if (window.__camOv) { camPos = window.__camOv.eye; camLook = window.__camOv.look; if (window.__camOv.fov) camFov = window.__camOv.fov; }
-  r.begin({ eye: camPos, target: camLook, fov: camFov, near: camMode === 2 || camMode === 3 || (lab && lab.active) || person.active ? 0.25 : 0.4, far: 9000, shadowCenter: [player.body.pos[0], player.body.pos[1] - 1, player.body.pos[2]] });
+  r.begin({ eye: camPos, target: camLook, fov: camFov, near: camMode === 2 || camMode === 3 || (lab && lab.active) || person.active ? 0.25 : 0.4, far: 9000, shadowCenter: (() => { const fp = film.focusPoint(); return fp ? [fp[0], fp[1] - 1, fp[2]] : [player.body.pos[0], player.body.pos[1] - 1, player.body.pos[2]]; })() });
   fx.beginBlobs();
   const _d0 = performance.now();
   if (bharat) scene.groundPlane = !bharat.on;   // the old flat lawn is only the offline fallback: with real ground it never shows (the terrain builds a coarse chunk at once where it has none)
   scene.draw(camPos);
   if (bharat) bharat.draw();
+  film.draw(r);
   if (lab && lab.active && lab.draw) lab.draw(r);
   for (const c of cars) c.draw();
   person.draw();
@@ -1055,7 +1123,7 @@ async function boot() {
       },
       // the world was re-centred by (sx, dy, sz)
       shift: (sx, dy, sz) => {
-        fx.shift(sx, dy, sz); r.shiftWorld(sx, dy, sz); tvPos = null; lastBlast = null; debrisPts = [];
+        fx.shift(sx, dy, sz); r.shiftWorld(sx, dy, sz); tvPos = null; lastBlast = null; debrisPts = []; film.rebase(sx, dy, sz);
         camPos = [camPos[0] - sx, camPos[1] + dy, camPos[2] - sz]; camLook = [camLook[0] - sx, camLook[1] + dy, camLook[2] - sz];
       },
       lift: (dy) => { if (!player) return; const b = player.body; b.setPose([b.pos[0], b.pos[1] + dy, b.pos[2]], b.q); },     // the car (only) goes up by dy
@@ -1073,6 +1141,6 @@ async function boot() {
   bhUI = initBharatUI({ bharat, getPlayer: () => player, getView: () => { if (!player) return null; if (person.active && person.body) { const y = person.yaw; return { pos: person.body.pos, hdg: Math.atan2(Math.sin(y), -Math.cos(y)) }; } const R = player.body.R; return { pos: player.body.pos, hdg: Math.atan2(-R[6], R[8]) }; }, toast, $, inMenu: () => menuOpen });
   $('loading').style.display = 'none';
   requestAnimationFrame((t) => { last = t / 1000; frame(t); });
-  window.__game = { rec, setCam, dirOf, dirSubject, get camMode() { return camMode; }, get bharat() { return bharat; }, setLod2, perfLab, watch: watchBuildings, life, get lab() { return lab; }, person, toggleWalk, orbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; orbitDist = d; }, hold: (v) => { dragging = v; }, get player() { return player; }, cars, world, ctx, fx, scene, r, S, blast, spawnNPC, camPos: () => camPos };
+  window.__game = { rec, film, demoSite: createDemoSite, gAt, setCam, dirOf, dirSubject, get camMode() { return camMode; }, get bharat() { return bharat; }, setLod2, perfLab, watch: watchBuildings, life, get lab() { return lab; }, person, toggleWalk, orbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; orbitDist = d; }, hold: (v) => { dragging = v; }, get player() { return player; }, cars, world, ctx, fx, scene, r, S, blast, spawnNPC, camPos: () => camPos };
 }
 setTimeout(() => { boot().catch((e) => { console.error(e); $('loading').innerHTML = '<div style="padding:24px;text-align:center">Failed to start: ' + String(e.message || e).slice(0, 300) + '</div>'; }); }, 30);

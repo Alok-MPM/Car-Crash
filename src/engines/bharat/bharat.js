@@ -159,6 +159,7 @@ export class Bharat {
     this.soil.region = this.region;
   }
   draw() { if (this.on) { this.T.draw(); this.hw.draw(); } }
+  groundReady(x, z) { return !this.on || this.T.hasChunkAt(x, z); }
   // geographic facts about a point of the frame (HUD)
   geo(x, y, z) {
     const g = this.on ? this.T.localToGeo(x, z) : [HOME.lat - z / 110789, HOME.lon + x / 100015];

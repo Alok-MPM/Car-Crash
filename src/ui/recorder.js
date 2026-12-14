@@ -4,6 +4,7 @@
 //   "Save" puts the finished file into the device's Downloads (or opens the share sheet). Quality is set by bits per pixel, so the size stays small at a good picture.
 import { BUILD } from '../version.js';
 import { mp4Finalize } from './mp4fix.js';
+import { srt, json, summary } from '../core/filmlog.js';
 
 const CSS = `
 #bRec.rec{background:#d92d2d;border-color:#d92d2d;color:#fff}
@@ -94,12 +95,13 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
       let mr; const opt = { videoBitsPerSecond: bps, audioBitsPerSecond: 128000 };
       try { mr = new MediaRecorder(stream, mime ? { ...opt, mimeType: mime } : opt); } catch (e) { mr = new MediaRecorder(stream); }
       const usedMime = mr.mimeType || mime || 'video/webm', ext = /mp4/.test(usedMime) ? 'mp4' : 'webm';
-      const name = `CrashYard_${stamp()}_${BUILD}_${w}x${h}.${ext}`, when = Date.now();
+      const tag = opts && opts.tag ? String(opts.tag).replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 60) + '_' : '';
+      const name = `CrashYard_${tag}${stamp()}_${BUILD}_${w}x${h}.${ext}`, when = Date.now();
       let worker = null, note = '';
       if (canOPFS()) { try { worker = await openWorker(name); } catch (e) { worker = null; note = ' (kept in memory: save it before closing the page)'; } } else note = ' (kept in memory: save it before closing the page)';
       if (snd0.muted) note += ' · SOUND IS OFF, no sound in this clip';
       else if (!hasAudio) note += ' · no game sound available (tap PLAY first)';
-      rec = { mr, stream, name, mime: usedMime, w, h, fps, bps, when, t0: performance.now(), worker, chunks: [], q: Promise.resolve(), bytes: 0, fail: null, gate: 0, test: !!(opts && opts.test), hasAudio, snd0, pk: 0, live: 0, ticks: 0 };
+      rec = { mr, stream, name, mime: usedMime, w, h, fps, bps, when, t0: performance.now(), worker, chunks: [], q: Promise.resolve(), bytes: 0, fail: null, gate: 0, test: !!(opts && opts.test), onDone: opts && opts.onDone, onStop: opts && opts.onStop, tl: null, hasAudio, snd0, pk: 0, live: 0, ticks: 0 };
       // level meter: how much of the recording really had sound going in (checked ~8 times a second)
       rec.meter = setInterval(() => { const r = rec; if (!r) return; const p = sfx && sfx.recPeak ? sfx.recPeak() : 0; r.ticks++; if (p > r.pk) r.pk = p; if (p > 0.003) r.live++; }, 120);
       if (worker) worker.onmessage = (e) => { if (e.data.op === 'error') fail(new Error(e.data.msg)); else if (e.data.op === 'wrote') rec && (rec.bytes = e.data.size); };
@@ -111,7 +113,7 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
       mr.onerror = (e) => fail((e && e.error) || new Error('recorder error'));
       mr.onstop = () => finish(false);
       clips = clips.filter((c) => c.name !== name); clips.unshift({ name, t: when, mime: usedMime, w, h, fps, open: true, store: worker ? 'opfs' : 'mem' }); persist();
-      if (cfg.cam === 'cine' && cine) { try { cine(true); rec.cine = true; } catch (e) { /* camera stays as it is */ } }
+      if (cfg.cam === 'cine' && cine && !(opts && opts.nocam)) { try { cine(true); rec.cine = true; } catch (e) { /* camera stays as it is */ } }
       mr.start(1000);   // a chunk every second (WebM) / every key-frame group, about 3 s (MP4); both stay playable if the page dies mid-recording
       card.style.display = 'none';
       btn.classList.add('rec'); tickBtn(); timer = setInterval(tickBtn, 500);
@@ -125,7 +127,7 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
     if (++rec.gate % 20 === 0 && navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then((q) => { if (rec && q && q.quota && q.quota - q.usage < 250e6) { toast('Storage almost full - recording stopped and saved', 'Rec'); stop(); } }).catch(() => {});
   }
   function fail(err) { if (!rec || rec.fail) return; rec.fail = String((err && err.message) || err); toast('Recording problem: ' + rec.fail, 'Rec'); stop(); }
-  function stop() { if (!rec) return; const r = rec; if (r.mr.state !== 'inactive') { try { r.mr.stop(); } catch (e) { finish(true); } } else finish(true); }
+  function stop() { if (!rec) return; const r = rec; if (r.onStop && !r.stopSeen) { r.stopSeen = true; try { r.onStop(); } catch (e) { /* ignore */ } } if (r.mr.state !== 'inactive') { try { r.mr.stop(); } catch (e) { finish(true); } } else finish(true); }
 
   async function finish() {
     const r = rec; if (!r || r.done) return; r.done = true;
@@ -143,10 +145,12 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
     } catch (e) { /* keep the bytes counted so far */ }
     const dur = r.fixDur || (performance.now() - r.t0) / 1000, entry = { name: r.name, t: r.when, dur, size, mime: r.mime, w: r.w, h: r.h, fps: r.fps, store: r.worker ? 'opfs' : 'mem', fixed: !!r.fixDur };
     const sn = sfx && sfx.recState ? sfx.recState() : { state: 'none', muted: false };
+    if (r.tl) { entry.tl = r.tl; entry.note = summary(r.tl); }
     entry.snd = { track: r.hasAudio, pk: r.pk, live: r.ticks ? r.live / r.ticks : 0, ctx: sn.state, muted: r.snd0.muted || sn.muted, file: r.fixTracks == null ? null : r.fixTracks >= 2 };
     clips = clips.filter((c) => c.name !== r.name); clips.unshift(entry); persist();
     if (r.fixWhy) toast('Clip saved, but its length header could not be fixed: ' + r.fixWhy, 'Rec');
     rec = null; refresh();
+    if (r.onDone) { try { r.onDone(entry); } catch (e) { /* the film controller must not break saving */ } }
     if (r.test) { card.style.display = 'none'; verify(entry); } else showCard(entry);
   }
 
@@ -162,6 +166,17 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
       toast(c.name, 'Saving to Downloads');
     } catch (e) { toast('Could not save: ' + (e && e.message || e), 'Rec'); }
   }
+  function saveText(name, text, mime) {
+    try {
+      const url = URL.createObjectURL(new Blob([text], { type: mime })), a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+      toast(name, 'Saving to Downloads');
+    } catch (e) { toast('Could not save: ' + (e && e.message || e), 'Rec'); }
+  }
+  const base = (c) => c.name.replace(/\.[a-z0-9]+$/i, '');
+  const sideBtns = (c) => (c.tl ? '<button data-a="srt">Captions</button><button data-a="log">Log</button>' : '');
+  const noteHtml = (c) => (c.note ? `<small>${c.note}</small>` : '');
+  function side(a, c) { if (a === 'srt') { saveText(base(c) + '.srt', srt(c.tl), 'text/plain'); return true; } if (a === 'log') { saveText(base(c) + '.json', json(c.tl), 'application/json'); return true; } return false; }
   async function share(c) {
     try {
       const f = await getFile(c); if (!f) return;
@@ -204,8 +219,8 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
   }
   function showCard(c) {
     card.dataset.name = c.name; card.style.display = 'flex';
-    card.innerHTML = `<div>Clip ready<small>${info(c)}</small>${sndHtml(c)}</div><button class="go" data-a="save">Save</button><button data-a="share">Share</button><button data-a="x">✕</button>`;
-    card.onclick = (e) => { const a = e.target.closest('button'); if (!a) return; e.stopPropagation(); if (a.dataset.a === 'save') save(c); else if (a.dataset.a === 'share') share(c); else card.style.display = 'none'; };
+    card.innerHTML = `<div>Clip ready<small>${info(c)}</small>${noteHtml(c)}${sndHtml(c)}</div><button class="go" data-a="save">Save</button><button data-a="share">Share</button>${sideBtns(c)}<button data-a="x">✕</button>`;
+    card.onclick = (e) => { const a = e.target.closest('button'); if (!a) return; e.stopPropagation(); if (side(a.dataset.a, c)) return; if (a.dataset.a === 'save') save(c); else if (a.dataset.a === 'share') share(c); else card.style.display = 'none'; };
     card.onpointerdown = (e) => e.stopPropagation();
   }
   async function refresh() {
@@ -226,8 +241,8 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
     listEl.innerHTML = clips.length ? '' : '<div class="note">No clips yet. Tap Rec in the game to start, tap it again to stop.</div>';
     for (const c of clips) {
       const row = document.createElement('div'); row.className = 'recRow';
-      row.innerHTML = `<div><b>${c.name}</b><small>${info(c)}</small>${sndHtml(c)}</div><div class="bt"><button class="go" data-a="save">Save</button><button data-a="share">Share</button><button data-a="del">Delete</button></div>`;
-      row.onclick = (e) => { const a = e.target.closest('button'); if (!a) return; if (a.dataset.a === 'save') save(c); else if (a.dataset.a === 'share') share(c); else del(c); };
+      row.innerHTML = `<div><b>${c.name}</b><small>${info(c)}</small>${noteHtml(c)}${sndHtml(c)}</div><div class="bt"><button class="go" data-a="save">Save</button><button data-a="share">Share</button>${sideBtns(c)}<button data-a="del">Delete</button></div>`;
+      row.onclick = (e) => { const a = e.target.closest('button'); if (!a) return; if (side(a.dataset.a, c)) return; if (a.dataset.a === 'save') save(c); else if (a.dataset.a === 'share') share(c); else del(c); };
       listEl.appendChild(row);
     }
     if (infoEl) {
@@ -260,5 +275,5 @@ export function initRecorder({ canvas, sfx, toast, $, cine }) {
   refresh();
   addEventListener('pagehide', () => { try { if (rec && rec.mr.state !== 'inactive') rec.mr.stop(); } catch (e) {} });
 
-  return { toggle: () => (rec ? stop() : start()), start, stop, test: () => { start({ test: true }); setTimeout(() => { if (rec && rec.test) stop(); }, 3000); }, isRec: () => !!rec, dbg: () => rec && { bytes: rec.bytes, chunks: rec.n || 0, state: rec.mr.state }, clips: () => clips, save, cfg: () => cfg };
+  return { toggle: () => (rec ? stop() : start()), start, stop, time: () => (rec ? (performance.now() - rec.t0) / 1000 : 0), meta: (tl) => { if (rec) rec.tl = tl; }, test: () => { start({ test: true }); setTimeout(() => { if (rec && rec.test) stop(); }, 3000); }, isRec: () => !!rec, dbg: () => rec && { bytes: rec.bytes, chunks: rec.n || 0, state: rec.mr.state }, clips: () => clips, save, cfg: () => cfg };
 }

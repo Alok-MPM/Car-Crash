@@ -42,3 +42,6 @@ The game films construction automatically (see CONNECTOR_PLAN.md). Anything that
 - `onStage({ site, name, phase, pos, radius })` where `phase` is `'start'` or `'end'`, `pos` is the centre of the work in the module's own coordinates, `radius` is how big the area is in metres. Stage names are the host's (for example bhumi_poojan, clear, excavate, base, concrete_pour, structure); the module only forwards the name it was given.
 - `focus()` on every machine / worker: the current position and heading (so the camera can follow the excavator, truck or mixer), plus a one-word state such as `digging`, `dumping`, `mixing`, `idle`.
 - No camera code, no recording code in the module. It only reports.
+
+## Filming (pkg24)
+The hooks above (`onStage`, `focus`) are now part of a full film contract: see `docs/FILM_CONTRACT.md` (required `id/info/update/focus`, stage phases `prepare`/`start`/`end`, determinism and time-step rules, optional `eta/prepare/ready/begin/nextStage/checkpoint/restore/hash/mute/shift`). Run Settings > Construction films > Check module before delivering.

@@ -35,6 +35,8 @@ button:active{transform:scale(.97)}
 #topbtns button{padding:8px 11px;font-size:13px;touch-action:none;pointer-events:auto}#topbtns button.on{background:var(--accent);color:#000}.touch #topbtns button{padding:12px 15px}
 #toast{left:50%;top:calc(18% + var(--sat));transform:translateX(-50%);text-align:center;font-size:clamp(18px,3.4vw,30px);font-weight:800;letter-spacing:.02em;text-shadow:0 2px 18px rgba(0,0,0,.7);opacity:0;transition:opacity .25s;white-space:nowrap}
 #toast.show{opacity:1}
+#filmPill{position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + var(--sat));z-index:6;display:none;padding:6px 14px 6px 12px;border-radius:20px;background:rgba(10,11,13,.78);border:1px solid rgba(217,45,45,.7);color:#f1f2f4;font-size:12.5px;font-weight:700;letter-spacing:.04em;pointer-events:none;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}
+#filmPill b{color:#ff5252;margin-right:6px}
 #spd{left:calc(12px + var(--sal,0px));top:calc(292px + var(--sat,0px));pointer-events:auto;background:rgba(10,11,13,.72);border:1px solid rgba(255,255,255,.08);border-left:3px solid var(--accent);border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;touch-action:none}#spd b{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}#spd div{display:flex;gap:6px}#spd input{width:96px;font:700 16px system-ui;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:rgba(0,0,0,.45);color:var(--text);touch-action:auto;user-select:text;-webkit-user-select:text}#spd button{padding:6px 10px;font-size:13px;touch-action:none}#spd button.on{background:var(--accent);color:#000}.touch #spd button{padding:10px 12px}
 #bag{display:none;position:absolute;left:50%;bottom:calc(14px + var(--sab,0px));transform:translateX(-50%);padding:8px 14px;background:rgba(14,15,18,.82);border:1px solid rgba(255,255,255,.12);border-left:3px solid var(--accent);font-size:14px;font-weight:600;letter-spacing:.03em;white-space:nowrap}
 #bag b{color:var(--accent)}
@@ -289,6 +291,7 @@ body:has(#menu:not(.hidden)) #touch{display:none!important}
   </div>
   <div id="gaugeWrap"><canvas id="gauge" width="660" height="400"></canvas></div>
   <div id="toast"></div>
+  <div id="filmPill"></div>
   <div id="spd"><b>Top speed (km/h)</b><div><input id="spdIn" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="stock" autocomplete="off"><button id="spdSet">Set</button><button id="spdStock">Stock</button></div><button id="spdTc">TC: Auto</button></div>
   <div id="bag"></div>
   <div id="topbtns">

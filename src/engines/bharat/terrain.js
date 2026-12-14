@@ -233,6 +233,11 @@ export class Terrain {
     this.stats.built++;
     return { level, ci, cj, mesh, model, used: this.frameNo };
   }
+  // is the fine ground (the closest levels) built under this point? (the film waits for it before it rolls at a far construction site)
+  hasChunkAt(x, z, maxLevel = 0) {
+    for (const c of this.chunks.values()) { if (c.level > maxLevel) continue; const S = LEAF0 * 2 ** c.level; if (x >= c.ci * S && x < (c.ci + 1) * S && z >= c.cj * S && z < (c.cj + 1) * S) return true; }
+    return false;
+  }
   // the real data under a chunk has arrived (a chunk is never built from stand-in heights, so it never changes shape afterwards)
   _ready(level, ci, cj) {
     const S = LEAF0 * 2 ** level, p = this.toPix(ci * S + S / 2, cj * S + S / 2);

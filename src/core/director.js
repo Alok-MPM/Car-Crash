@@ -82,10 +82,67 @@ export function createDirector({ gAt, ray }) {
     },
   };
 
-  let cur = null, sh = null, name = '', shotT = 0, shotLen = 5, hist = [], lastPos = null, lastImpact = 0, sinceCut = 0, hitWait = 0, fpsS = 60, held = false;
+
+  // ---- CONSTRUCTION SITE shots. The subject is a site: { kind:'site', c:[x,y,z] ground centre of the work, R radius (m), H built height (m), front (yaw the site faces), marks:[{eye,look,fov}], t: focus target or null }
+  // The target t (an excavator, a truck, a worker) is an ordinary car-like subject, so the car shots (orbit, low, front, drone) also work on it.
+  const ring = (c, a, d, h) => [c[0] + Math.sin(a) * d, c[1] + h, c[2] + Math.cos(a) * d];
+  const aimAt = (s, k = 0.35) => [s.c[0], s.c[1] + s.H * k + 1.5, s.c[2]];
+  const SITE = {
+    s_establish: {   // the opening poster shot: high and wide, sinking towards the site
+      site: true, label: 'Site establishing', moving: false, base: 7,
+      init(s, sh) { sh.a = s.front + (rnd() < 0.5 ? -1 : 1) * (0.5 + rnd() * 0.5); sh.d0 = 3 * s.R + 26; sh.h0 = 1.6 * s.R + s.H + 24; sh.d1 = 1.9 * s.R + 14; sh.h1 = 0.45 * s.R + s.H + 7; sh.eye = ring(s.c, sh.a, sh.d0, sh.h0); },
+      step(dt, s, t, u, sh) { const e = ease(u); sh.eye = ring(s.c, sh.a + e * 0.18, lerp(sh.d0, sh.d1, e), lerp(sh.h0, sh.h1, e)); return { eye: sh.eye, look: aimAt(s), fov: lerp(46, 56, e) }; },
+    },
+    s_crane: {       // slow orbit round the whole site, high enough to see over the work
+      site: true, label: 'Crane orbit', moving: false, base: 8,
+      init(s, sh) { sh.a = s.front + (rnd() - 0.5) * 1.6; sh.w = (rnd() < 0.5 ? -1 : 1) * (PI * 2) / (46 + rnd() * 14); sh.d = 1.45 * s.R + 14; sh.h = 0.35 * s.R + 0.9 * s.H + 6; sh.eye = ring(s.c, sh.a, sh.d, sh.h); },
+      step(dt, s, t, u, sh) { sh.a += sh.w * dt; sh.eye = ring(s.c, sh.a, sh.d + s.H * 0.4, sh.h); return { eye: sh.eye, look: aimAt(s), fov: 52 }; },
+    },
+    s_top: {         // high, steeply down, slowly drifting: the layout of the whole site
+      site: true, label: 'Top view', moving: false, base: 5.5,
+      init(s, sh) { sh.a = s.front + rnd() * PI * 2; sh.w = (rnd() < 0.5 ? -1 : 1) * 0.07; },
+      step(dt, s, t, u, sh) { sh.a += sh.w * dt; const hgt = 1.5 * s.R + s.H + 32, off = hgt * 0.5; sh.eye = [s.c[0] + Math.sin(sh.a) * off, s.c[1] + hgt, s.c[2] + Math.cos(sh.a) * off]; return { eye: sh.eye, look: [s.c[0], s.c[1] + s.H * 0.4, s.c[2]], fov: 58 }; },
+    },
+    s_tripod: {      // a fixed camera on a marked spot: the same view in every stage, so the stages can be cut together and compared
+      site: true, label: 'Tripod', moving: false, base: 8, fixed: true,
+      init(s, sh) { const n = s.marks && s.marks.length ? s.marks.length : 0; sh.k = n ? (s.tripodNext = (s.tripodNext || 0) + 1) - 1 : 0; sh.m = n ? s.marks[sh.k % n] : null; },
+      step(dt, s, t, u, sh) { const m = sh.m; if (!m) return null; return { eye: m.eye, look: m.look, fov: m.fov }; },
+    },
+    s_reveal: {      // end of a stage: starts close and low, rises and pulls back to show what was built
+      site: true, label: 'Reveal', moving: false, base: 6, endShot: true,
+      init(s, sh) { sh.a = s.front + (rnd() < 0.5 ? -1 : 1) * (0.35 + rnd() * 0.3); sh.d0 = 0.9 * s.R + 9; sh.h0 = 1.8 + 0.12 * s.H; sh.d1 = 2.1 * s.R + 18; sh.h1 = 0.5 * s.R + s.H + 8; sh.eye = ring(s.c, sh.a, sh.d0, sh.h0); },
+      step(dt, s, t, u, sh) { const e = ease(u); sh.eye = ring(s.c, sh.a - e * 0.4, lerp(sh.d0, sh.d1, e), lerp(sh.h0, sh.h1, e)); return { eye: sh.eye, look: aimAt(s, 0.45), fov: lerp(48, 54, e) }; },
+    },
+    s_detail: {      // close on the machine or worker that is doing the work (needs a target)
+      site: true, needT: true, label: 'Close on the work', moving: true, base: 4.5,
+      init(s, sh) { const t = s.t; sh.side = rnd() < 0.5 ? -1 : 1; sh.k = 0.9 + rnd() * 0.5; sh.eye = t ? add(t.pos, [sh.side * 4, 1.5, 4]) : s.c.slice(); },
+      step(dt, s, t, u, sh) {
+        const tg = s.t; if (!tg) return null; const { f, r } = dirs(tg), L = sizeOf(tg);
+        const want = add(add(add(tg.pos, r, sh.side * (L * 0.5 + 2.6) * sh.k), f, -L * 0.15), [0, clamp(0.8 + L * 0.18, 1.2, 2.6), 0]);
+        sh.eye = chase(sh.eye, want, tg.vel, 7, dt);
+        return { eye: sh.eye, look: add(tg.pos, [0, clamp(L * 0.2, 0.6, 1.8), 0]), fov: 42 };
+      },
+    },
+  };
+  Object.assign(SHOTS, SITE);
+  // target shots that also work on a site's focus target (they take the target as the subject)
+  const T_SHOTS = ['orbit', 'low', 'front', 'drone'];
+
+  let cur = null, sh = null, name = '', shotT = 0, shotLen = 5, hist = [], lastPos = null, lastImpact = 0, sinceCut = 0, hitWait = 0, fpsS = 60, held = false, blockedT = 0, tKey = '', hook = null, queue = null;
   const out = { eye: [0, 0, 0], look: [0, 0, 0], fov: 55, shot: '' };
 
+  function chooseSite(s) {
+    const t = s.t, act = t && t.state && t.state !== 'idle';
+    const w = { s_crane: 1, s_tripod: 1.1, s_top: 0.45, s_detail: t ? (act ? 1.5 : 0.5) : 0, orbit: t ? 0.9 : 0, low: t ? 0.8 : 0, drone: t ? 0.4 : 0, front: t && t.speed > 0.5 ? 0.5 : 0 };
+    if (queue && queue.length) { const q = queue.shift(); if (SHOTS[q] && (!SHOTS[q].needT || t)) return q; }
+    for (const k of hist) if (k in w) w[k] *= 0.25;
+    const last = hist[hist.length - 1]; if (last in w) w[last] = 0;
+    let tot = 0; for (const k in w) tot += w[k];
+    let x = rnd() * tot; for (const k in w) { x -= w[k]; if (x <= 0 && w[k] > 0) return k; }
+    return 's_crane';
+  }
   function choose(s) {
+    if (s.kind === 'site') return chooseSite(s);
     const fast = s.speed > 14, idle = s.speed < 2.5;
     const w = { chase: fast ? 1 : 0.3, low: fast ? 1.2 : 0.7, front: fast ? 0.9 : 0.5, orbit: idle ? 1.4 : 0.35, drone: 0.9, flyby: s.speed >= 7 ? 1.1 : 0, hood: s.hood && !idle ? 0.5 : 0 };
     if (fpsS < 35) { w.flyby *= 0.25; w.chase *= 1.5; w.low *= 1.3; }     // on a slow frame rate a fixed camera watching a fast car judders; shots that travel with the car look smoother
@@ -95,33 +152,63 @@ export function createDirector({ gAt, ray }) {
     let x = rnd() * tot; for (const k in w) { x -= w[k]; if (x <= 0 && w[k] > 0) return k; }
     return 'chase';
   }
+  const subjFor = (s, shot) => (s.kind === 'site' && !shot.site ? s.t || null : s);
   function cut(s, key) {
-    name = key; cur = SHOTS[key]; sh = {}; shotT = 0; sinceCut = 0;
-    shotLen = cur.base * lerp(0.8, 1.25, rnd()) * (s.speed > 30 && key !== 'establish' ? 0.75 : 1);
-    cur.init(s, sh); hist.push(key); if (hist.length > 3) hist.shift();
+    const shot = SHOTS[key], sj = subjFor(s, shot);
+    if (!sj) { key = 's_crane'; return cut(s, key); }          // a target shot but nothing to follow any more
+    name = key; cur = shot; sh = {}; shotT = 0; sinceCut = 0; blockedT = 0;
+    shotLen = cur.base * lerp(0.8, 1.25, rnd()) * (sj.speed > 30 && key !== 'establish' ? 0.75 : 1);
+    cur.init(sj, sh); hist.push(key); if (hist.length > 3) hist.shift();
+    if (hook) hook('cut', { key, label: cur.label });
+  }
+
+  // is the view from the camera to what it films blocked by something that is not part of the work itself? (site shots only)
+  function viewBlocked(eye, aim, s, sj) {
+    if (!ray) return false;
+    const d = sub(aim, eye), L = len3(d); if (L < 4) return false;
+    const n = [d[0] / L, d[1] / L, d[2] / L], own = s.kind === 'site' ? (sj === s ? s.R + 2 : 1.5) : 1.5;     // the site's own walls may stand in front of the very middle, nothing else may
+    const hit = ray(eye, n, L - own);
+    return !!hit;
   }
 
   return {
     label: () => (cur ? cur.label : ''),
-    // start a sequence: always opens with the establishing shot
-    begin(s) { hist = []; lastPos = null; lastImpact = s.impact || 0; cut(s, 'establish'); },
+    key: () => name,
+    onEvent(fn) { hook = fn; },
+    // start a sequence: always opens with the establishing shot (a site opens with its own)
+    begin(s) { hist = []; lastPos = null; lastImpact = s.impact || 0; blockedT = 0; tKey = ''; let first = s.kind === 'site' ? 's_establish' : 'establish'; if (s.kind === 'site') { s.tripodNext = 0; while (queue && queue.length) { const q = queue.shift(); if (SHOTS[q] && (!SHOTS[q].needT || s.t)) { first = q; break; } } } cut(s, first); },
     next(s) { cut(s, choose(s)); },
     force(s, key) { if (SHOTS[key]) cut(s, key); },
+    plan(list) { queue = list && list.length ? list.slice() : null; },       // shots the next cuts take, in this order (a retake with other cameras); then the normal choice goes on
     hold(on) { held = !!on; },                           // freeze the current shot (used by the on-device camera test)     // for tests / future scene scripts
     update(dt, s) {
       if (!cur) this.begin(s);
       fpsS += (Math.min(1 / Math.max(dt, 1e-3), 120) - fpsS) * Math.min(1, dt * 0.5);
       dt = Math.min(dt, 0.1); shotT += dt; sinceCut += dt;
-      const jumped = lastPos && len3(sub(s.pos, lastPos)) > 30; lastPos = s.pos.slice();       // repair / teleport: new scene, new shot
-      if ((s.impact || 0) > 0.55 && lastImpact <= 0.55) hitWait = 1.5; lastImpact = s.impact || 0;     // a hit asks for the close shot; it waits a moment if we just cut
-      hitWait = Math.max(0, hitWait - dt); const hit = hitWait > 0 && sinceCut > 0.45;
+      const site = s.kind === 'site';
+      const jumped = lastPos && len3(sub(s.pos, lastPos)) > (site ? 400 : 30); lastPos = s.pos.slice();       // repair / teleport: new scene, new shot
+      if (!site && (s.impact || 0) > 0.55 && lastImpact <= 0.55) hitWait = 1.5; lastImpact = s.impact || 0;     // a hit asks for the close shot; it waits a moment if we just cut
+      hitWait = Math.max(0, hitWait - dt); const hit = !site && hitWait > 0 && sinceCut > 0.45;
+      // on a site: the camera goes where the work is. A different machine / worker starts working (or the one we watch stops): cut to a shot of it
+      let tNew = false;
+      if (site) { const k = s.t ? s.t.id + ':' + (s.t.state || '') : ''; tNew = k !== tKey && !!s.t && s.t.state && s.t.state !== 'idle' && sinceCut > 2.5; tKey = k; }
+      const sj0 = cur && subjFor(s, cur);
       if (held) { /* a test holds one shot: no automatic cuts */ }
-      else if (jumped) cut(s, 'establish');
+      else if (jumped) cut(s, site ? 's_establish' : 'establish');
       else if (hit && name !== 'impact') { hitWait = 0; cut(s, 'impact'); }
-      else if (shotT > shotLen || (sh && sh.done) || (cur.needSpeed && s.speed < cur.needSpeed * 0.4 && shotT > 1.5)) cut(s, choose(s));
-      let r = cur.step(dt, s, shotT, held ? 0.5 : clamp(shotT / shotLen, 0, 1), sh);
-      if (!r) { cut(s, held ? name : choose(s)); r = cur.step(dt, s, shotT, 0, sh); if (!r) r = { eye: add(s.pos, [0, 3, -8]), look: s.pos, fov: 58 }; }
-      const e = groundSafe(clear(r.eye.slice(), s));
+      else if (tNew) cut(s, choose(s));
+      else if (!sj0 || shotT > shotLen || (sh && sh.done) || (cur.needSpeed && sj0.speed < cur.needSpeed * 0.4 && shotT > 1.5)) cut(s, choose(s));
+      let sj = subjFor(s, cur) || s;
+      let r = cur.step(dt, sj, shotT, held ? 0.5 : clamp(shotT / shotLen, 0, 1), sh);
+      if (!r) { cut(s, held ? name : choose(s)); sj = subjFor(s, cur) || s; r = cur.step(dt, sj, shotT, 0, sh); if (!r) r = { eye: add(s.pos, [0, 3, -8]), look: s.pos, fov: 58 }; }
+      let e;
+      if (site) {
+        e = groundSafe(r.eye.slice());
+        if (!held && !cur.fixed) {      // something that is not the work stands between the lens and the subject for too long: cut to another shot
+          blockedT = viewBlocked(e, r.look, s, sj) ? blockedT + dt : Math.max(0, blockedT - dt * 2);
+          if (blockedT > 0.7 && sinceCut > 1) { if (hook) hook('blocked', { key: name, label: cur.label }); const bad = name; cut(s, choose(s)); if (name === bad) cut(s, 's_top'); }
+        }
+      } else e = groundSafe(clear(r.eye.slice(), s));
       out.eye = e; out.look = r.look; out.fov = r.fov; out.shot = cur.label;
       return out;
     },
