@@ -24,9 +24,9 @@ const PL = [
   ['Begusarai', 25.42, 86.13], ['Saharsa', 25.88, 86.6], ['Supaul', 26.12, 86.6], ['Madhepura', 25.92, 86.79], ['Araria', 26.15, 87.47],
   ['Katihar', 25.54, 87.57], ['Jamui', 24.92, 86.22], ['Nawada', 24.88, 85.54], ['Aurangabad', 24.75, 84.37], ['Jehanabad', 25.21, 84.99],
   ['Bihar Sharif', 25.2, 85.52], ['Lakhisarai', 25.17, 86.1], ['Banka', 24.89, 86.92], ['Sheikhpura', 25.14, 85.84], ['Khagaria', 25.5, 86.47],
-  ['Dehri', 24.91, 84.18], ['Mokama', 25.4, 85.92], ['Barh', 25.48, 85.71],
+  ['Dehri', 24.91, 84.18], ['Mokama', 25.4, 85.92], ['Barh', 25.48, 85.71], ['Udgam (sankshipt)', 27.4596, 84.1133],
 ];
-const BIG = new Set(['Patna', 'Muzaffarpur', 'Gaya', 'Bhagalpur', 'Darbhanga', 'Purnia', 'Munger', 'Kishanganj', 'Raxaul', 'Valmiki Nagar', 'Sasaram', 'Bhabua (Kaimur)', 'Buxar', 'Motihari', 'Saharsa', 'Katihar']);
+const BIG = new Set(['Patna', 'Muzaffarpur', 'Gaya', 'Bhagalpur', 'Darbhanga', 'Purnia', 'Munger', 'Kishanganj', 'Raxaul', 'Valmiki Nagar', 'Udgam (sankshipt)', 'Sasaram', 'Bhabua (Kaimur)', 'Buxar', 'Motihari', 'Saharsa', 'Katihar']);
 const CARD = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const card = (b) => CARD[Math.round((((b % 360) + 360) % 360) / 45) % 8];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);

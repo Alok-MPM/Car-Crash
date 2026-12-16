@@ -6,6 +6,10 @@
 export const TS = 256;
 const TILE_URL = (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
 
+// DESIGN HOOK: the designed land (design.js: the Himalaya belt and the Maa Ganga udgam valley of "Bharat in Bihar") is added to the real height HERE, so every reader of the ground
+// (terrain meshes, physics, soil classes, mini map, Bihar map, highway) sees the same land. design.js fills these two in; null = the real ground only.
+//   apply(z, gx, gy, e) -> height; rel(z, i, j, r) -> local relief (m) used to size the fine ground detail
+export const HOOK = { apply: null, rel: null };
 export class Dem {
   constructor(opts = {}) {
     this.zoom = opts.zoom || 12;
@@ -125,11 +129,15 @@ export class Dem {
     return t ? t.h[(j & 255) * TS + (i & 255)] : NaN;
   }
   rel(z, i, j) {
-    const t = this._t(z, i >> 8, j >> 8);
-    return t ? t.rel[(j & 255) * TS + (i & 255)] : 0;
+    const t = this._t(z, i >> 8, j >> 8), r = t ? t.rel[(j & 255) * TS + (i & 255)] : 0;
+    return HOOK.rel !== null ? HOOK.rel(z, i, j, r) : r;
   }
   // bicubic (Catmull-Rom) height at global pixel coordinates; pixel centres are at +0.5
   bicubic(z, gx, gy) {
+    const s = this._bic(z, gx, gy);
+    return HOOK.apply !== null && s === s ? HOOK.apply(z, gx, gy, s) : s;
+  }
+  _bic(z, gx, gy) {
     const x = gx - 0.5, y = gy - 0.5, i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j;
     const u2 = u * u, u3 = u2 * u, v2 = v * v, v3 = v2 * v;
     const wu0 = 0.5 * (-u3 + 2 * u2 - u), wu1 = 0.5 * (3 * u3 - 5 * u2 + 2), wu2 = 0.5 * (-3 * u3 + 4 * u2 + u), wu3 = 0.5 * (u3 - u2);

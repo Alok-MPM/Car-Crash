@@ -198,7 +198,15 @@ export class Terrain {
     const cl = this.baseClimate(cx, cz), gc = this._gc, soft = yb + this.E0 < 1300;
     const V = (N + 1) * (N + 1), SK = 4 * (N + 1), nv = V + SK;
     const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = new Uint32Array((N * N * 2 + 4 * N * 2) * 3);
-    const skirt = Math.max(1.5, st * 0.9 + (level > 1 ? S * 0.01 : 0));
+    // the skirt also covers the crack a finer neighbour can open along a mountain edge: the curvature of the ground along each edge (second difference), times 2.5, is how far a neighbour up to four times
+    // finer can sit under this chunk's straight edge line (on a plain it is nothing, on a Himalayan slope it is tens of metres)
+    let d2m = 0;
+    for (let q = 1; q < N; q++) {
+      const a = (q + 1), t0 = H[G + a], t1 = H[G + a - 1], t2 = H[G + a + 1], b0 = H[(N + 1) * G + a], b1 = H[(N + 1) * G + a - 1], b2 = H[(N + 1) * G + a + 1];
+      const l0 = H[a * G + 1], l1 = H[(a - 1) * G + 1], l2 = H[(a + 1) * G + 1], r0 = H[a * G + N + 1], r1 = H[(a - 1) * G + N + 1], r2 = H[(a + 1) * G + N + 1];
+      d2m = Math.max(d2m, Math.abs(t1 - 2 * t0 + t2), Math.abs(b1 - 2 * b0 + b2), Math.abs(l1 - 2 * l0 + l2), Math.abs(r1 - 2 * r0 + r2));
+    }
+    const skirt = Math.max(1.5, st * 0.9 + (level > 1 ? S * 0.01 : 0), 2.5 * d2m);
     let o = 0;
     for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++, o++) {
       const g = (j + 1) * G + (i + 1), y = H[g], vx = X0 + i * st, vz = Z0 + j * st;

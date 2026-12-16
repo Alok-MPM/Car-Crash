@@ -133,12 +133,17 @@ export class Regions {
       }
       W[SI.khadar] = wK * inB; W[SI.bhangar] = wB * inB; W[SI.tal_clay] = wT * inB; W[SI.ploughed] = wP * inB; W[SI.paddy] = wD * inB;
     }
-    // bare rock / scree / snow
+    // bare rock / scree / snow. The designed Himalaya of the north (design.js, "sankshipt roop": a short range, so its snowline and rock line stand lower than the real ones) starts these 550 m lower;
+    // the plain's soils end where the mountains begin (above about 450 m they fade out, the forest floor / meadow / scree / snow ground takes over)
+    const dn = bihar && lat > 26.3 ? 550 : 0;
+    if (bihar && e > 450) { const mt = 1 - sstep(450, 1000, e); if (mt < 1) for (let i = 0; i < SN; i++) W[i] *= mt; }
     const rockC = mixc([0.2, 0.19, 0.18], [0.26, 0.23, 0.2], (n2 + 1) * 0.5);
-    const rockK = Math.max(sstep(4200, 4900, e), steep * 0.95);
+    const alp = sstep(3200 - dn, 4300 - dn, e);                             // alpine: thin meadow and scree, no grass blades higher up
+    if (alp > 0) { g = mixc(g, rockC, alp * 0.55); if (alp > 0.6) cover = COVER.BARE; }
+    const rockK = Math.max(sstep(4200 - dn, 4900 - dn, e), steep * 0.95);
     let hard = rockK > 0.55 ? 1 : 0;
     g = mixc(g, rockC, rockK);
-    const snow = sstep(4900, 5500, e + 220 * n1) * (1 - steep * 0.8);
+    const snow = sstep(4900 - dn, 5500 - dn, e + 220 * n1) * (1 - steep * 0.8);
     g = mixc(g, [0.78, 0.8, 0.83], snow);
     if (snow > 0.5) hard = 1;
     if (rockK > 0.4 || snow > 0.2) { cover = COVER.BARE; m = 0.4; }          // rock / scree / snow: not dry-cracked, not mud

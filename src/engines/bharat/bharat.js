@@ -12,6 +12,7 @@ import { Frame, toTile, geoDist } from './geo.js';
 import { BIHAR_BBOX } from './bihardata.js';
 import { inBihar } from './rivers.js';
 import { Highway } from './highway.js';
+import { Design } from './design.js';
 
 export const HOME = { lat: 26.1209, lon: 85.3647, name: 'Muzaffarpur', E0: 54 };
 export const LEGACY = true;                          // the old hand-built proving ground + city is back (home: Muzaffarpur) so anyone can play there; the real Bihar land is all round it
@@ -25,6 +26,7 @@ export class Bharat {
   // api (provided by the game): keepBodies() -> Set of bodies that travel with the player, setLegacy(on), shift(sx, dy, sz), lift(dy), clearTransients(), place(x, y, z, yaw), busy(text|null), toast(a, b), pos() -> [x, y, z]
   constructor({ r, world, fx, soil, api }) {
     this.r = r; this.world = world; this.fx = fx; this.soil = soil; this.api = api;
+    this.design = new Design(); this.design.install();      // the designed land (Himalaya belt, Maa Ganga udgam): added to the real heights inside Dem.bicubic, for every reader of the ground
     this.dem = new Dem({ zoom: 12 });
     this.T = new Terrain(this.dem, r);
     this.tw = new TerrainWindow(r.gl);
@@ -34,7 +36,8 @@ export class Bharat {
     this.odo = 0; this._last = null; this.region = [1, 1, 0, 1]; this.surface = ''; this._surfT = 0; this.rebases = 0;
     this.moist = 0.3; this.cover = 0.25; this._pb = { moist: 0.3, cover: 0.25 };
     this.rivers = this.T.rivers; this.riverNow = null; this._riverT = 0;
-    this.rivers.onChange = () => this._riversChanged();
+    this.design.setRivers(this.rivers.rivers);          // the gorges of the rivers that cross the mountains follow the routes (again whenever the real routes replace the baked ones)
+    this.rivers.onChange = () => { this.design.setRivers(this.rivers.rivers); this._riversChanged(); };
     // the test highway Patna - Muzaffarpur (alignment + profile + bridges): the terrain asks it for the road's ground height (Terrain.h)
     this.hw = new Highway({ T: this.T, r, world });
     this.T.road = this.hw;
@@ -233,8 +236,14 @@ export const PLACES = [
   ['Darbhanga', 26.1542, 85.8918, 'Kamla-Bagmati plain'],
   ['Purnia', 25.7771, 87.4753, 'Kosi-Mahananda plain'],
   ['Kishanganj', 26.1000, 87.9500, 'humid north-east, Mahananda'],
-  ['Valmiki Nagar', 27.4300, 84.0000, 'Gandak barrage, Terai under Nepal'],
-  ['Raxaul', 26.9837, 84.8504, 'Nepal border, Terai'],
+  ['Valmiki Nagar', 27.4300, 84.0000, 'Gandak barrage, the foot of the designed Himalaya'],
+  ['Raxaul', 26.9837, 84.8504, 'Nepal border, in the designed Himalaya (sankshipt roop)'],
+  ['Himalaya foothills (sankshipt)', 26.7200, 85.0500, 'designed: the range rises out of the plain'],
+  ['Udgam upper valley (sankshipt)', 27.4596, 84.1133, 'designed: Maa Ganga udgam, about 3,000 m'],
+  ['Udgam jharne (sankshipt)', 27.4350, 84.1030, 'designed: top of the first jharna, about 2,400 m'],
+  ['Udgam gorge (sankshipt)', 27.3877, 84.0592, 'designed: the stepped gorge, about 1,150 m'],
+  ['Udgam mouth (sankshipt)', 27.3069, 83.9238, 'designed: where the valley meets the Gandak'],
+  ['East Himalaya hills (sankshipt)', 26.3500, 88.1500, 'designed: the narrower range round the Kishanganj tip'],
   ['Sasaram', 24.9500, 84.0300, 'west, near Kaimur'],
   ['Kaimur hills', 24.7500, 83.6000, 'plateau and forest'],
   ['Kursela (Kosi-Ganga)', 25.4333, 87.2667, 'Kosi meets the Ganga'],

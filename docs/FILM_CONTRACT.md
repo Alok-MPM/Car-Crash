@@ -70,7 +70,7 @@ The game speeds the clock up for time-lapse by calling `update(dt)` with `dt` = 
 - Streaming: the terrain around the **site** is built at full detail before a take starts and kept while filming, not around the car.
 - Physics: the site area is kept awake while filming (physics watchers include it), so do not add your own "wake" logic for the camera; do create your bodies normally.
 - Shadows follow the camera look point while filming, so the work is sharp.
-- Cameras: `s_establish`, `s_crane`, `s_top`, `s_tripod` (fixed marks around the site, **same view every stage**, good for before/after), `s_reveal`, `s_detail`, and the usual orbit/low/front/drone on the active worker or machine. If a wall is in front of the lens the director cuts away. Your own scaffolds and walls inside `radius + 2` m are allowed in front of the middle (the site's own walls).
+- Cameras: `s_establish`, `s_crane`, `s_top`, `s_tripod` (fixed marks around the site, **same view every stage**, good for before/after), `s_reveal`, `s_detail`, and the usual orbit/low/front/drone on the active worker or machine. If a wall is in front of the lens the director cuts away (but a shot on a site always runs at least 2.5 s, a shorter one is a flash, not a shot; only a lost subject or a long-blocked view cuts it sooner). The reveal at the end of a stage plays out in full unless the next stage's own clip is already waiting. Your own scaffolds and walls inside `radius + 2` m are allowed in front of the middle (the site's own walls).
 - The game stops a clip, and says why, when the garage, Perf Lab or a lab tool is opened, or when the player taps Rec. The log written up to then is kept.
 
 ## Self-check on the tablet

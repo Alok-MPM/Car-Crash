@@ -4,7 +4,7 @@
 //
 // subject = { pos:[x,y,z], vel:[x,y,z], hdg (yaw, forward = (sin, cos) on x/z), speed (m/s), len, height, impact (0..1.4), hood:() => ({eye, look}) }
 export function createDirector({ gAt, ray }) {
-  const rnd = Math.random, PI = Math.PI;
+  const rnd = Math.random, PI = Math.PI, MIN_SHOT = 2.5;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const ease = (u) => u * u * (3 - 2 * u);
   const lerp = (a, b, u) => a + (b - a) * u;
@@ -197,7 +197,8 @@ export function createDirector({ gAt, ray }) {
       else if (jumped) cut(s, site ? 's_establish' : 'establish');
       else if (hit && name !== 'impact') { hitWait = 0; cut(s, 'impact'); }
       else if (tNew) cut(s, choose(s));
-      else if (!sj0 || shotT > shotLen || (sh && sh.done) || (cur.needSpeed && sj0.speed < cur.needSpeed * 0.4 && shotT > 1.5)) cut(s, choose(s));
+      // a shot on a site always runs at least MIN_SHOT seconds (a shot that ends sooner is a flash, not a shot); only a lost subject, a jump, a hit or a blocked view may cut it short
+      else if (!sj0 || ((shotT > shotLen || (sh && sh.done) || (cur.needSpeed && sj0.speed < cur.needSpeed * 0.4 && shotT > 1.5)) && (!site || sinceCut > MIN_SHOT))) cut(s, choose(s));
       let sj = subjFor(s, cur) || s;
       let r = cur.step(dt, sj, shotT, held ? 0.5 : clamp(shotT / shotLen, 0, 1), sh);
       if (!r) { cut(s, held ? name : choose(s)); sj = subjFor(s, cur) || s; r = cur.step(dt, sj, shotT, 0, sh); if (!r) r = { eye: add(s.pos, [0, 3, -8]), look: s.pos, fov: 58 }; }
@@ -206,7 +207,7 @@ export function createDirector({ gAt, ray }) {
         e = groundSafe(r.eye.slice());
         if (!held && !cur.fixed) {      // something that is not the work stands between the lens and the subject for too long: cut to another shot
           blockedT = viewBlocked(e, r.look, s, sj) ? blockedT + dt : Math.max(0, blockedT - dt * 2);
-          if (blockedT > 0.7 && sinceCut > 1) { if (hook) hook('blocked', { key: name, label: cur.label }); const bad = name; cut(s, choose(s)); if (name === bad) cut(s, 's_top'); }
+          if (blockedT > 0.7 && sinceCut > MIN_SHOT * 0.8) { if (hook) hook('blocked', { key: name, label: cur.label }); const bad = name; cut(s, choose(s)); if (name === bad) cut(s, 's_top'); }
         }
       } else e = groundSafe(clear(r.eye.slice(), s));
       out.eye = e; out.look = r.look; out.fov = r.fov; out.shot = cur.label;

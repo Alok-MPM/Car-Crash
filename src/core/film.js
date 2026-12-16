@@ -290,7 +290,7 @@ export function createFilm(h) {
     E.stage = name; if (ph === 'start') { E.running = true; E.stageT = E.simT; }
     note(`${E.id}: ${ph} ${name} (#${E.stageNo})`);
     if (cur && cur.E === E) {
-      if (cur.phase === 'reveal') { if (cfg.auto && cur.take === 1) E.queued = { name, started: ph === 'start' }; cur.revealT0 = Math.min(cur.revealT0, performance.now() - (REVEAL - 2) * 1000); }   // the next stage begins: finish the reveal quickly, then it gets its own clip
+      if (cur.phase === 'reveal') { if (cfg.auto && cur.take === 1) { E.queued = { name, started: ph === 'start' }; cur.revealT0 = Math.min(cur.revealT0, performance.now() - (REVEAL - 2) * 1000); } }   // the next stage begins: only if its own clip is waiting is the reveal finished quickly; otherwise the reveal plays out in full
       else if (ph === 'start' && !cur.stageStarted) { cur.stageStarted = true; cur.log.events.push({ t: +rt().toFixed(2), k: 'stage', ph: 'start', name }); }
       return;
     }

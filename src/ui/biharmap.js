@@ -3,6 +3,7 @@
 import { Dem } from '../engines/bharat/dem.js';
 import { BIHAR_OUTLINE, BIHAR_BBOX } from '../engines/bharat/bihardata.js';
 import { toTile } from '../engines/bharat/geo.js';
+import { LABELS } from '../engines/bharat/design.js';
 
 const [S, WE, N, EA] = BIHAR_BBOX;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -102,6 +103,8 @@ export class BiharMap {
     }
     // places
     for (const pl of places) { const q = this.xy(pl[1], pl[2]); ctx.fillStyle = '#fff4d0'; ctx.beginPath(); ctx.arc(q[0], q[1], 2.6, 0, 7); ctx.fill(); put(pl[0], q[0], q[1], '600 10.5px system-ui,sans-serif', '#fff4d0'); }
+    // the designed land (sankshipt roop = the short form: made for this game, not the real ground)
+    for (const lb of LABELS) { const q = this.xy(lb.lat, lb.lon); put(lb.name, q[0], q[1], '700 11.5px system-ui,sans-serif', '#e6ecff'); }
     // the player
     if (player) { const q = this.xy(player.lat, player.lon); ctx.lineWidth = 3; ctx.strokeStyle = '#0b0d10'; ctx.beginPath(); ctx.arc(q[0], q[1], 7, 0, 7); ctx.stroke(); ctx.lineWidth = 2.4; ctx.strokeStyle = '#f5c400'; ctx.beginPath(); ctx.arc(q[0], q[1], 7, 0, 7); ctx.stroke(); ctx.fillStyle = '#f5c400'; ctx.beginPath(); ctx.arc(q[0], q[1], 2.6, 0, 7); ctx.fill(); }
     if (zone) { const c = this.xy(zone.lat, zone.lon); put('Home zone: ' + zone.name + ' (3 km core, 12 km ring)', c[0] + zone.r2 * this.W / ((EA - WE) * 111320 * Math.cos(zone.lat * Math.PI / 180)), c[1], '700 11px system-ui,sans-serif', '#ffb85c'); }
