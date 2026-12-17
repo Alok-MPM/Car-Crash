@@ -13,6 +13,7 @@ import { BIHAR_BBOX } from './bihardata.js';
 import { inBihar } from './rivers.js';
 import { Highway } from './highway.js';
 import { Design } from './design.js';
+import { Boulders } from './boulders.js';
 
 export const HOME = { lat: 26.1209, lon: 85.3647, name: 'Muzaffarpur', E0: 54 };
 export const LEGACY = true;                          // the old hand-built proving ground + city is back (home: Muzaffarpur) so anyone can play there; the real Bihar land is all round it
@@ -40,6 +41,7 @@ export class Bharat {
     this.rivers.onChange = () => { this.design.setRivers(this.rivers.rivers); this._riversChanged(); };
     // the test highway Patna - Muzaffarpur (alignment + profile + bridges): the terrain asks it for the road's ground height (Terrain.h)
     this.hw = new Highway({ T: this.T, r, world });
+    this.boulders = new Boulders({ T: this.T, r, world });          // big rocks on the mountains and in the mountain river beds (placeholder shapes, rules in boulders.js)
     this.T.road = this.hw;
     this.hw.onReady = () => { if (this.on) this._roadChanged(); };
   }
@@ -142,6 +144,7 @@ export class Bharat {
     T.prefetch(cam[0], cam[2]);
     T.update(cam[0], cam[2], 4);
     this.hw.update(dt, cam, pl);
+    this.boulders.update(dt, pl);
     this.tw.update(T, cam[0], cam[2], 900);
     // odometer (true metres driven, whatever the re-centring did)
     if (this._last) { const d = Math.hypot(pl[0] - this._last[0], pl[2] - this._last[2]); if (d < 60) this.odo += d; }
@@ -161,7 +164,7 @@ export class Bharat {
     }
     this.soil.region = this.region;
   }
-  draw() { if (this.on) { this.T.draw(); this.hw.draw(); } }
+  draw() { if (this.on) { this.T.draw(); this.hw.draw(); this.boulders.draw(); } }
   groundReady(x, z) { return !this.on || this.T.hasChunkAt(x, z); }
   // geographic facts about a point of the frame (HUD)
   geo(x, y, z) {

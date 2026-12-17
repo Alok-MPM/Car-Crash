@@ -738,6 +738,8 @@ void main(){
     }
   }
 
+  // the inside of the ground: the terrain is a solid, not a sheet. Seen from below (a camera that ends up under a steep face, a car that is pushed through a crack) it is darker earth, never see-through.
+  if (uKind == 7 && !front && uFlake > 3.5) { albedo *= 0.5; metal = 0.; rough = 1.; ao = 0.7; }      // (the ground's own colour, darker: the thin slivers of a ledge's far side seen at a grazing angle then blend in instead of drawing dark lines)
   float NdV = max(dot(N, Vv), 1e-3);
   vec3 F0 = mix(vec3(0.04), albedo, metal);
   vec3 diffCol = albedo * (1. - metal);

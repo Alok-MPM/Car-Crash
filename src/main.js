@@ -1060,6 +1060,7 @@ function frame(t) {
   // render
   r.time = now;
   if (window.__camOv) { camPos = window.__camOv.eye; camLook = window.__camOv.look; if (window.__camOv.fov) camFov = window.__camOv.fov; }
+  if (bharat && bharat.on) bharat.T._cam = camPos;      // the ground is drawn from both sides only while this camera is under it
   r.begin({ eye: camPos, target: camLook, fov: camFov, near: camMode === 2 || camMode === 3 || (lab && lab.active) || person.active ? 0.25 : 0.4, far: 9000, shadowCenter: (() => { const fp = film.focusPoint(); return fp ? [fp[0], fp[1] - 1, fp[2]] : [player.body.pos[0], player.body.pos[1] - 1, player.body.pos[2]]; })() });
   fx.beginBlobs();
   const _d0 = performance.now();

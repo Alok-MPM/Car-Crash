@@ -16,11 +16,14 @@
 import { BIHAR_OUTLINE } from './bihardata.js';
 import { toTile } from './geo.js';
 import { HOOK } from './dem.js';
+import { drainage, segments, AMIN, OUT } from './hydro.js';
 
 const MPP = 34.3, KM = MPP / 1000;            // metres / kilometres per z12 pixel
 const REACH = 70;                             // km the belt raster reaches either side of the border
 const CELL = 30;                              // px per belt cell (about 1 km)
-const VC = 16;                                // px per river-valley cell (about 550 m)
+const VC = 16;                                // px per far-field valley cell (about 550 m)
+const GCN = 45, RN = 22, RN2 = RN * RN;       // near field: segment index cells (px), how far (px, about 750 m) the exact streams are looked up
+const R1 = 250, R2 = RN * MPP;                // metres: the exact streams rule inside R1, the far raster takes over by R2
 const BASE = 60;                              // metres above sea level of the designed plain (the belt adds to it)
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -77,7 +80,6 @@ function lutOf(knots, lo, hi, step) {
 // how tall the range is, s km inside (+) / outside (-) the border (metres above the plain); the crest stands just inside
 const T_KNOTS = [[-70, 0], [-62, 25], [-48, 1000], [-30, 3700], [-14, 5000], [-2, 5500], [6, 4900], [12, 3500], [18, 2200], [26, 1050], [34, 460], [42, 160], [50, 50], [58, 0]];
 // lowest a river valley floor may be, by s: the real river beds are lower than this almost everywhere, so a real gorge is never filled (the design only ever caps the mountains round a river)
-const F_KNOTS = [[-70, 420], [-50, 190], [-35, 130], [-20, 105], [-8, 80], [0, 66], [10, 60], [70, 60]];
 const HERO_LIFT = 1400;                       // metres the massif around the Udgam head is lifted (fades out down the valley)
 const VALLEY_SLOPE = 0.7;                     // gorge walls: 0.7 rise per run (35 degrees)
 
@@ -97,8 +99,8 @@ export const LABELS = [
 export class Design {
   constructor() {
     const t0 = performance.now();
-    this.on = true; this.nRiver = 0; this.valley = null;
-    this.tl = lutOf(T_KNOTS, -REACH, REACH, 0.1); this.fl = lutOf(F_KNOTS, -REACH, REACH, 0.1);
+    this.on = true; this.nRiver = 0; this.net = null; this.falls = [];
+    this.tl = lutOf(T_KNOTS, -REACH, REACH, 0.1);
     const pxOf = (lat, lon) => { const t = toTile(lat, lon, 12); return [t[0] * 256, t[1] * 256]; };
     this._pxOf = pxOf;
     this._belt(pxOf); this._norm(); this._hero(pxOf);
@@ -205,52 +207,140 @@ export class Design {
     }
     this._hl = bl; this._hd = best * KM;
   }
-  // ------------------------------------------------------------------------------------------------------------------ river valleys
+  // ------------------------------------------------------------------------------------------------------------------ the mountain without valleys
+  // U: metres above the plain at a z12 pixel; sets this._qs (the noise shape, 0 .. 1.18, high on the ridges)
+  _U(x, y) {
+    this._at(x, y); let s = this._s; const sc = this._c; this._qs = 0.5;
+    if (!(sc > 0.01 && s > -REACH + 1 && s < 62)) return 0;
+    const X = x * KM, Y = y * KM;
+    noise(X / 24 + 3.7, Y / 24 + 8.9); s += (nv - 0.5) * 12 * Math.min(1, sc * 2);                 // the foot of the range wanders
+    let T = this._env(s, sc);
+    if (T <= 8) return 0;
+    noise(X / 60 + 11.3, Y / 60 + 4.1); T *= 0.82 + 0.22 * nv;                                       // great massifs and low saddles along the range (wavelength about 60 km)
+    const q0 = (shape(X, Y) - this.lo) / (this.hi - this.lo), q1 = 0.5 * (q0 + Math.sqrt(q0 * q0 + 0.02)), q = Math.tanh(1.25 * q1) * 1.179;     // smooth at both ends: no flat mesas on the tops, no flat valley bottoms
+    this._qs = q;
+    return T * (0.18 + 0.82 * Math.pow(q, 1.15));
+  }
+  // ------------------------------------------------------------------------------------------------------------------ the drainage network ("nerves")
   // list: Rivers.rivers (parts[].p = z12 pixel pairs, parts[].W = widths). Called again whenever the routes change (the real ones replace the baked ones).
+  // The water of the whole belt is routed (hydro.js): every stream runs down to the plain, real river routes are part of the network, steep reaches become waterfalls.
   setRivers(list) {
     const t0 = performance.now();
-    const x0 = this.x0, y0 = this.y0, nx = Math.ceil((this.x1 - x0) / VC), ny = Math.ceil((this.y1 - y0) / VC), N = nx * ny;
-    const dr = new Float32Array(N).fill(1e9), fl = new Float32Array(N), wf = new Float32Array(N);
-    const stamp = (x, y, f, w) => {
-      const ci = Math.floor((x - x0) / VC), cj = Math.floor((y - y0) / VC);
-      for (let j = cj - 1; j <= cj + 1; j++) for (let i = ci - 1; i <= ci + 1; i++) {
-        if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
-        const d = Math.hypot(x0 + (i + 0.5) * VC - x, y0 + (j + 0.5) * VC - y), o = j * nx + i;
-        if (d < dr[o]) { dr[o] = d; fl[o] = f; wf[o] = w; }
+    const nx = this.nx, ny = this.ny, N = nx * ny, x0 = this.x0, y0 = this.y0;
+    if (!this._D0) {                                                                                 // the mountain at the cell centres (once)
+      const D0 = this._D0 = new Float32Array(N).fill(BASE);
+      for (let o = 0; o < N; o++) if (this.C[o] > 0.01) D0[o] = BASE + this._U(x0 + ((o % nx) + 0.5) * CELL, y0 + (((o / nx) | 0) + 0.5) * CELL);
+    }
+    const D0 = this._D0, D = Float32Array.from(D0), outlet = new Uint8Array(N), fixF = new Float32Array(N), fixW = new Float32Array(N), rx = new Float32Array(N), ry = new Float32Array(N);
+    for (let o = 0; o < N; o++) if (D0[o] <= BASE + OUT) outlet[o] = 1;                               // the plain and the flat foot: the water leaves the belt here
+    const rts = this._routes(list);                                                      // real routes: their own bed profile first (never rises downstream), the mountain's water joins them
+    let nSeg = 0;
+    for (const r of rts) {
+      for (let k = 0; k < r.n; k++) {
+        const x = r.x[k], y = r.y[k], ci = Math.floor((x - x0) / CELL), cj = Math.floor((y - y0) / CELL);
+        if (ci < 0 || cj < 0 || ci >= nx || cj >= ny || !r.belt[k]) continue;
+        const o = cj * nx + ci, d2 = Math.hypot(x0 + (ci + 0.5) * CELL - x, y0 + (cj + 0.5) * CELL - y);
+        if (fixF[o] > 0 && r.F[k] > fixF[o]) continue;                                               // two routes in one cell: the lower bed counts
+        if (fixF[o] > 0 && Math.abs(r.F[k] - fixF[o]) < 1e-3 && d2 > Math.hypot(x0 + (ci + 0.5) * CELL - rx[o], y0 + (cj + 0.5) * CELL - ry[o])) continue;
+        outlet[o] = 1; fixF[o] = r.F[k]; fixW[o] = r.hw[k]; rx[o] = x; ry[o] = y; D[o] = r.F[k];
       }
+      nSeg += r.n;
+    }
+    const cfg = { nx, ny, x0, y0, HC: CELL, D, outlet, fixF, fixW, rx, ry, base: BASE };
+    const R = drainage(cfg);
+    const seg = segments(cfg, R), net = this._index(this._addRoutes(seg, rts));
+    this.net = net; this._far(net);
+    this.falls = seg.falls; this.nRiver = list.length;
+    let nch = 0; for (let o = 0; o < N; o++) if (R.chan[o]) nch++;
+    this.stats = { routeSamples: nSeg, streams: nch, segs: net.n, falls: seg.falls.length, ms: performance.now() - t0 };
+  }
+  // Real river routes through the belt. Each part is cut into 400 m samples, oriented downstream (the end with the lower mountain), and every run of samples inside the belt
+  // gets a bed profile: it never rises downstream (at least SMINR per m), climbs at most SMAXR per m (so the mountain is cut into a gorge around the river where the designed
+  // mountain is higher: water cuts down, it does not climb), and otherwise follows the mountain's surface minus a margin.
+  _routes(list) {
+    const out = [], x0 = this.x0, y0 = this.y0, nx = this.nx, ny = this.ny, D0 = this._D0, SP = 400 / MPP, SMINR = 0.0003, SMAXR = 0.035;
+    const d0 = (x, y) => {                                                                           // mountain height at a point (bilinear over the cell centres); the plain outside the belt
+      const cx = (x - x0) / CELL - 0.5, cy = (y - y0) / CELL - 0.5;
+      if (cx < 0 || cy < 0 || cx >= nx - 1 || cy >= ny - 1) return BASE;
+      const i = cx | 0, j = cy | 0, u = cx - i, v = cy - j, o = j * nx + i;
+      return D0[o] * (1 - u) * (1 - v) + D0[o + 1] * u * (1 - v) + D0[o + nx] * (1 - u) * v + D0[o + nx + 1] * u * v;
     };
-    let nSeg = 0, nExt = 0;
     for (const rv of list) for (const pt of rv.parts) {
-      const p = pt.p, n = p.length / 2, W = pt.W;
-      const floorAt = (x, y) => { this._at(x, y); return this._fl(this._s); };
-      for (let i = 0; i < n - 1; i++) {
-        const ax = p[2 * i], ay = p[2 * i + 1], bx = p[2 * i + 2], by = p[2 * i + 3], L = Math.hypot(bx - ax, by - ay), st = Math.max(1, Math.ceil(L / 6));
-        if (ax < x0 - 200 || ax > this.x1 + 200 || ay < y0 - 200 || ay > this.y1 + 200) continue;
-        const w = W ? Math.min(2500, W[i] * 0.5) : 100;
-        for (let k = i === 0 ? 0 : 1; k <= st; k++) { const t = k / st, x = ax + (bx - ax) * t, y = ay + (by - ay) * t; stamp(x, y, floorAt(x, y), w); }
-        nSeg++;
+      const p = pt.p, n = p.length / 2, W = pt.W; if (n < 2) continue;
+      let L = 0; const cum = new Float64Array(n); for (let i = 1; i < n; i++) cum[i] = L += Math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1]);
+      const m = Math.max(2, Math.ceil(L / SP) + 1), x = new Float64Array(m), y = new Float64Array(m), wd = new Float32Array(m), dd = new Float32Array(m);
+      let seg = 0, anyBelt = false;
+      for (let k = 0; k < m; k++) {
+        const l = Math.min(L, k * SP); while (seg < n - 2 && cum[seg + 1] < l) seg++;
+        const t = (l - cum[seg]) / ((cum[seg + 1] - cum[seg]) || 1);
+        x[k] = p[2 * seg] + (p[2 * seg + 2] - p[2 * seg]) * t; y[k] = p[2 * seg + 1] + (p[2 * seg + 3] - p[2 * seg + 1]) * t;
+        wd[k] = W ? W[seg] + (W[seg + 1] - W[seg]) * t : 100; dd[k] = d0(x[k], y[k]); if (dd[k] > BASE + 4) anyBelt = true;
       }
-      // a river that starts at the border: its valley goes on into the mountains
-      for (const end of [0, 1]) {
-        const ei = end ? n - 1 : 0, ex = p[2 * ei], ey = p[2 * ei + 1];
-        if (ex < x0 || ex > this.x1 || ey < y0 || ey > this.y1) continue;
-        this._at(ex, ey); const sE = this._s; if (sE < -9 || sE > 7) continue;
-        const kb = Math.max(0, Math.min(n - 1, end ? n - 1 - 14 : 14)), dx = ex - p[2 * kb], dy = ey - p[2 * kb + 1], dl = Math.hypot(dx, dy);
-        if (dl < 1) continue;
-        const ux = dx / dl, uy = dy / dl; this._at(ex + ux * 10 / KM, ey + uy * 10 / KM);
-        if (this._s > sE - 4) continue;                              // it does not head into the range
-        const w = W ? Math.min(1000, W[ei] * 0.5) + 120 : 200, f0 = floorAt(ex, ey), ph = (ex * 0.013 + ey * 0.007) % 6.28;
-        for (let l = 0; l <= 48; l += 0.2) {
-          const t = l / KM, sw = Math.sin(l / 9 * 6.283 + ph) * 1.2 / KM * Math.min(1, l / 6);
-          stamp(ex + ux * t - uy * sw, ey + uy * t + ux * sw, f0 + 22 * l, w);
+      if (!anyBelt) continue;
+      let up = 0, lo = 0; const h = m >> 1;                                                          // downstream end = the half with less mountain
+      for (let k = 0; k < h; k++) up += Math.max(0, dd[k] - BASE); for (let k = m - h; k < m; k++) lo += Math.max(0, dd[k] - BASE);
+      const rev = up > lo * 1.15;                                                                    // (when it is a toss-up the given order is source -> mouth)
+      const ix = (k) => (rev ? m - 1 - k : k);
+      const X = new Float64Array(m), Y = new Float64Array(m), F = new Float32Array(m), HW = new Float32Array(m), BL = new Uint8Array(m), DD = new Float32Array(m);
+      for (let k = 0; k < m; k++) { const i = ix(k); X[k] = x[i]; Y[k] = y[i]; HW[k] = wd[i] * 0.5; DD[k] = dd[i]; BL[k] = dd[i] > BASE + 4 ? 1 : 0; }
+      const len = SP * MPP; let fp = BASE, upc = BASE;
+      let src = false;                                                                               // the source: where the bed would have to stand clear above the ground, the river starts (a spring / glacier foot): nothing further up is a river of the belt
+      for (let k = 0; k < m; k++) {
+        if (src) { BL[k] = 0; F[k] = BASE; continue; }
+        if (!BL[k]) { F[k] = BASE; fp = BASE; upc = BASE; continue; }                              // the plain: the bed is the plain, the next run starts from here
+        const tg = Math.max(BASE, DD[k] - 45);
+        upc = Math.min(tg, upc + SMAXR * len);
+        F[k] = fp = Math.max(upc, fp + SMINR * len);
+        if (k > 0 && !BL[k - 1]) { F[k] = fp = Math.max(upc, BASE + SMINR * len); }
+        if (fp > DD[k] + 40 && k > 2) { src = true; BL[k] = 0; }
+      }
+      for (let k = 0; k < m; k++) HW[k] = Math.max(15, Math.min(HW[k], 1500) * (1 - 0.35 * sstep(800, 3500, F[k] - BASE)));   // the flat bed is as wide as the river is (braided gravel floors of the mountain valleys), a little narrower high up
+      out.push({ n: m, x: X, y: Y, F, hw: HW, belt: BL });
+    }
+    return out;
+  }
+  // the route segments join the stream segments (waterfall free: the big rivers are the real ones)
+  _addRoutes(seg, rts) {
+    let extra = 0; for (const r of rts) extra += r.n - 1;
+    const n0 = seg.n, n = n0 + extra, o = { ax: new Float32Array(n), ay: new Float32Array(n), bx: new Float32Array(n), by: new Float32Array(n), fa: new Float32Array(n), fb: new Float32Array(n), wa: new Float32Array(n), wb: new Float32Array(n), sl: new Float32Array(n) };
+    for (const k of Object.keys(o)) o[k].set(seg[k]);
+    let c = n0;
+    for (const r of rts) for (let k = 0; k < r.n - 1; k++) {
+      if (!r.belt[k] && !r.belt[k + 1]) continue;
+      o.ax[c] = r.x[k]; o.ay[c] = r.y[k]; o.bx[c] = r.x[k + 1]; o.by[c] = r.y[k + 1]; o.fa[c] = r.F[k]; o.fb[c] = r.F[k + 1]; o.wa[c] = r.hw[k]; o.wb[c] = r.hw[k + 1]; o.sl[c] = 0.7; c++;
+    }
+    for (const k of Object.keys(o)) o[k] = o[k].subarray(0, c);
+    o.n = c; o.falls = seg.falls; return o;
+  }
+  // spatial index of the stream segments: cells of GCN px, every segment is listed in each cell its box (grown by the near radius) touches
+  _index(seg) {
+    const n = seg.n, gnx = Math.ceil((this.x1 - this.x0) / GCN), gny = Math.ceil((this.y1 - this.y0) / GCN), il = new Float32Array(n), cs = new Int32Array(gnx * gny + 1);
+    for (let i = 0; i < n; i++) { const dx = seg.bx[i] - seg.ax[i], dy = seg.by[i] - seg.ay[i]; il[i] = 1 / (dx * dx + dy * dy || 1); }
+    const span = (i) => [Math.max(0, Math.floor((Math.min(seg.ax[i], seg.bx[i]) - RN - this.x0) / GCN)), Math.min(gnx - 1, Math.floor((Math.max(seg.ax[i], seg.bx[i]) + RN - this.x0) / GCN)),
+      Math.max(0, Math.floor((Math.min(seg.ay[i], seg.by[i]) - RN - this.y0) / GCN)), Math.min(gny - 1, Math.floor((Math.max(seg.ay[i], seg.by[i]) + RN - this.y0) / GCN))];
+    for (let i = 0; i < n; i++) { const [a, b, c, d] = span(i); for (let j = c; j <= d; j++) for (let k = a; k <= b; k++) cs[j * gnx + k + 1]++; }
+    for (let c = 0; c < gnx * gny; c++) cs[c + 1] += cs[c];
+    const it = new Int32Array(cs[gnx * gny]), fill = cs.slice(0, gnx * gny);
+    for (let i = 0; i < n; i++) { const [a, b, c, d] = span(i); for (let j = c; j <= d; j++) for (let k = a; k <= b; k++) it[fill[j * gnx + k]++] = i; }
+    return { n, ax: seg.ax, ay: seg.ay, bx: seg.bx, by: seg.by, fa: seg.fa, fb: seg.fb, wa: seg.wa, wb: seg.wb, sl: seg.sl, il, gnx, gny, cs, it, pit: null, cap: null, dm: null, vx: 0, vy: 0 };
+  }
+  // far field: the cap of the nearest streams on a 550 m raster (min-plus distance transform: every cell takes the lowest of floor + 0.7 x distance), and the distance to the nearest stream
+  _far(net) {
+    const nx = net.vx = Math.ceil((this.x1 - this.x0) / VC), ny = net.vy = Math.ceil((this.y1 - this.y0) / VC), N = nx * ny, x0 = this.x0, y0 = this.y0;
+    const cap = new Float32Array(N).fill(1e6), dm = new Float32Array(N).fill(1e6), seg = net;
+    for (let i = 0; i < seg.n; i++) {
+      const ax = seg.ax[i], ay = seg.ay[i], dx = seg.bx[i] - ax, dy = seg.by[i] - ay, st = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (VC * 0.5)));
+      for (let k = 0; k <= st; k++) {
+        const t = k / st, x = ax + dx * t, y = ay + dy * t, f = seg.fa[i] + (seg.fb[i] - seg.fa[i]) * t, w = seg.wa[i] + (seg.wb[i] - seg.wa[i]) * t, ci = Math.floor((x - x0) / VC), cj = Math.floor((y - y0) / VC);
+        for (let j = cj - 1; j <= cj + 1; j++) for (let ii = ci - 1; ii <= ci + 1; ii++) {
+          if (ii < 0 || j < 0 || ii >= nx || j >= ny) continue;
+          const d = Math.hypot(x0 + (ii + 0.5) * VC - x, y0 + (j + 0.5) * VC - y) * MPP, c = f + VALLEY_SLOPE * (d > w ? d - w : 0), o = j * nx + ii;
+          if (c < cap[o]) { cap[o] = c; dm[o] = d; }
         }
-        nExt++;
       }
     }
-    // chamfer sweeps (5-7-11 style, knight moves) spread the nearest seed's distance and payload over the grid
+    const step = VC * MPP, relax = (o, q, wg) => { const c = cap[q] + VALLEY_SLOPE * step * wg; if (c < cap[o]) { cap[o] = c; dm[o] = dm[q] + step * wg; } };
     const W1 = 1, W2 = Math.SQRT2, W3 = Math.sqrt(5);
-    const relax = (o, q, w) => { const d = dr[q] + w; if (d < dr[o]) { dr[o] = d; fl[o] = fl[q]; wf[o] = wf[q]; } };
-    for (let o = 0; o < N; o++) if (dr[o] < 1e8) dr[o] /= VC;           // seeds are in px: now in cells
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       const o = j * nx + i;
       if (i > 0) relax(o, o - 1, W1);
@@ -261,9 +351,42 @@ export class Design {
       if (i < nx - 1) relax(o, o + 1, W1);
       if (j < ny - 1) { relax(o, o + nx, W1); if (i < nx - 1) relax(o, o + nx + 1, W2); if (i > 0) relax(o, o + nx - 1, W2); if (j < ny - 2 && i < nx - 1) relax(o, o + 2 * nx + 1, W3); if (j < ny - 2 && i > 0) relax(o, o + 2 * nx - 1, W3); if (i < nx - 2) relax(o, o + nx + 2, W3); if (i > 1) relax(o, o + nx - 2, W3); }
     }
-    for (let o = 0; o < N; o++) dr[o] = dr[o] > 1e8 ? 1e6 : dr[o] * VC * MPP;      // metres
-    this.valley = { nx, ny, dr, fl, wf };
-    this.nRiver = list.length; this.stats = { segs: nSeg, ext: nExt, ms: performance.now() - t0 };
+    net.cap = cap; net.dm = dm;
+  }
+  // the highest the ground may stand here because of the streams around, and the filled hollows: returns the mountain height D (never above its own cap)
+  _valley(x, y, D, qs) {
+    const N = this.net, nx = this.nx;
+    const m = 0.6 + 0.8 * qs;                                                                        // the wall is steeper on a ridge, softer in a gully: the walls keep the mountain's relief
+    let cm = 1e9, dn = 1e9, lift = 0;
+    const gx = ((x - this.x0) / GCN) | 0, gy = ((y - this.y0) / GCN) | 0;
+    if (gx >= 0 && gy >= 0 && gx < N.gnx && gy < N.gny) {
+      const c = gy * N.gnx + gx, ax = N.ax, ay = N.ay, bx = N.bx, by = N.by, il = N.il;
+      for (let k = N.cs[c], ke = N.cs[c + 1]; k < ke; k++) {
+        const i = N.it[k], px = ax[i], py = ay[i], dx = bx[i] - px, dy = by[i] - py;
+        let t = ((x - px) * dx + (y - py) * dy) * il[i]; t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = x - px - t * dx, ey = y - py - t * dy, d2 = ex * ex + ey * ey;
+        if (d2 > RN2) continue;
+        const d = Math.sqrt(d2) * MPP, w = N.wa[i] + (N.wb[i] - N.wa[i]) * t, cap = N.fa[i] + (N.fb[i] - N.fa[i]) * t + N.sl[i] * m * (d > w ? d - w : 0);
+        if (cap < cm) cm = cap; if (d < dn) dn = d;
+        const fl = cap - N.sl[i] * m * (d > w ? d - w : 0);                                       // the bed here
+        if (fl > D && d < w * 2.5) { const lf = (fl - D) * (1 - sstep(w, w * 2.5, d)); if (lf > lift) lift = lf; }   // a hollow on the bed's way down is filled up to the bed (water never climbs)
+      }
+    }
+    let cap = cm;
+    if (dn > R1) {
+      const cx = (x - this.x0) / VC - 0.5, cy = (y - this.y0) / VC - 0.5;
+      if (cx >= 0 && cy >= 0 && cx < N.vx - 1 && cy < N.vy - 1) {
+        const i = cx | 0, j = cy | 0, u = cx - i, v = cy - j, o = j * N.vx + i, a = N.cap[o], b = N.cap[o + 1], c2 = N.cap[o + N.vx], d2 = N.cap[o + N.vx + 1];
+        if (a < 5e5 && b < 5e5 && c2 < 5e5 && d2 < 5e5) {
+          const far0 = a * (1 - u) * (1 - v) + b * u * (1 - v) + c2 * (1 - u) * v + d2 * u * v;
+          const dmf = N.dm[o] * (1 - u) * (1 - v) + N.dm[o + 1] * u * (1 - v) + N.dm[o + N.vx] * (1 - u) * v + N.dm[o + N.vx + 1] * u * v;
+          const far = far0 + VALLEY_SLOPE * (dmf > 60 ? dmf - 60 : 0) * (m - 1);
+          cap = cm > 1e8 || dn >= R2 ? far : cm + (far - cm) * sstep(R1, R2, dn);
+        }
+      }
+    }
+    const res = cap < D ? cap : D;
+    return lift > 0 && D + lift > res ? D + lift : res;
   }
   // belt strength and signed distance at a point (sets this._s, this._c)
   _at(x, y) {
@@ -274,40 +397,17 @@ export class Design {
     this._s = S[o] * w0 + S[o + 1] * w1 + S[o + nx] * w2 + S[o + nx + 1] * w3;
     this._c = C[o] * w0 + C[o + 1] * w1 + C[o + nx] * w2 + C[o + nx + 1] * w3;
   }
-  _fl(s) { const q = (clamp(s, -REACH + 0.2, REACH - 0.2) + REACH) * 10, i = q | 0, f = q - i; return this.fl[i] * (1 - f) + this.fl[i + 1] * f; }
   // ------------------------------------------------------------------------------------------------------------------ the height
   // z, gx, gy: pixel coordinates at zoom z; e: the real height there (m). Returns the real height lifted by the designed land.
   apply(z, gx, gy, e) {
     if (!this.on) return e;
     const k = z === 12 ? 1 : 1 << (12 - z), x = gx * k, y = gy * k;
     if (x < this.x0 || x >= this.x1 || y < this.y0 || y >= this.y1) return e;
-    this._at(x, y);
-    let s = this._s; const sc = this._c;
+    const U = this._U(x, y), qs = this._qs;
     const H = this.hero, nearHero = x > H.x0 && x < H.x1 && y > H.y0 && y < H.y1;
-    let U = 0, qs = 0.5;
-    if (sc > 0.01 && s > -REACH + 1 && s < 62) {
-      const X = x * KM, Y = y * KM;
-      noise(X / 24 + 3.7, Y / 24 + 8.9); s += (nv - 0.5) * 12 * Math.min(1, sc * 2);                 // the foot of the range wanders
-      const T = this._env(s, sc);
-      if (T > 8) {
-        const q0 = (shape(X, Y) - this.lo) / (this.hi - this.lo), q1 = 0.5 * (q0 + Math.sqrt(q0 * q0 + 0.02)), q = Math.tanh(1.25 * q1) * 1.179;     // smooth at both ends: no flat mesas on the tops, no flat valley bottoms
-        U = T * (0.18 + 0.82 * Math.pow(q, 1.15)); qs = q;
-      }
-    }
     if (U < 1 && !nearHero) return e;
     let D = BASE + U;
-    if (U > 1 && this.valley) {                                                                      // gorges of the rivers that cross the range
-      const V = this.valley, cx = (x - this.x0) / VC - 0.5, cy = (y - this.y0) / VC - 0.5;
-      if (cx >= 0 && cy >= 0 && cx < V.nx - 1 && cy < V.ny - 1) {
-        const i = cx | 0, j = cy | 0, u = cx - i, v = cy - j, o = j * V.nx + i, w0 = (1 - u) * (1 - v), w1 = u * (1 - v), w2 = (1 - u) * v, w3 = u * v;
-        const dm = V.dr[o] * w0 + V.dr[o + 1] * w1 + V.dr[o + V.nx] * w2 + V.dr[o + V.nx + 1] * w3;
-        if (dm < 1e5) {
-          const f = V.fl[o] * w0 + V.fl[o + 1] * w1 + V.fl[o + V.nx] * w2 + V.fl[o + V.nx + 1] * w3, wf = V.wf[o] * w0 + V.wf[o + 1] * w1 + V.wf[o + V.nx] * w2 + V.wf[o + V.nx + 1] * w3;
-          const cap = f + VALLEY_SLOPE * Math.max(0, dm - wf - 150);
-          if (cap < D) D = cap;
-        }
-      }
-    }
+    if (U > 1 && this.net) D = this._valley(x, y, D, qs);                                            // the drainage network: every stream runs down; the walls keep the mountain's relief
     if (nearHero) {                                                                                  // Maa Ganga udgam
       const X = x * KM, Y = y * KM;
       noise(X / 6.5 + 12.3, Y / 6.5 + 4.1); const ox = (nv - 0.5) * 1.8 / KM;                         // the valley winds: the axis is moved by up to 0.9 km

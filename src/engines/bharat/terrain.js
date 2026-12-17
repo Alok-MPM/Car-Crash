@@ -26,7 +26,9 @@ export class Terrain {
     this.dem = dem; this.r = r; this.Z = dem.zoom;
     this.frame = null; this.stamps = []; this.carve = null; this.carveColor = null;
     this.chunks = new Map(); this.frameNo = 0; this.visible = []; this.lastCam = [1e12, 1e12]; this.dirty = true;
-    this.mat = { kind: 7, base: [1, 1, 1], texScale: 1, flake: 4, poly: -1, under: true };   // flake 4: the ground shader reads colour / moisture / cover from the vertices
+    this.mat = { kind: 7, base: [1, 1, 1], texScale: 1, flake: 4, poly: -1, under: true };
+    this.matIn = { ...this.mat, doubleSided: true };      // the same ground drawn from both sides: used only while the camera is UNDER the surface (inside a steep face / a crack), then the inside of the earth shows (darker), never the world through it
+    this._in = false; this._cam = null;   // flake 4: the ground shader reads colour / moisture / cover from the vertices
     this.stats = { built: 0, leaves: 0, hits: 0 };
     this.detailOn = true;
     this.reg = new Regions(); this._gc = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; this._sm = [0, 0, 0, 0];
@@ -75,8 +77,9 @@ export class Terrain {
     else this.lastElev = e;
     let y = e - this.E0;
     if (this.detailOn) {
-      const amp = Math.min(3, 0.03 + 0.04 * this._rel(gx, gy));
+      const rel = this._rel(gx, gy), amp = Math.min(3, 0.03 + 0.04 * rel);
       y += amp * (0.55 * vnoise(gx * 0.9, gy * 0.9) + 0.3 * vnoise(gx * 2.3 + 17.1, gy * 2.3 + 5.7) + 0.15 * vnoise(gx * 6.1 + 3.3, gy * 6.1 + 9.1));
+      if (e > 800) y += this._crag(gx, gy, e, rel);
     }
     if (this.carve) y += this.carve(x, z, y);
     if (this.rivers.on) y -= this.rivers.eval(x, z).depth;      // the river channels: real depth below the surrounding ground
@@ -86,6 +89,19 @@ export class Terrain {
       const d = Math.hypot(dx, dz);
       if (d < p.blend) y += (p.y - y) * (1 - sstep(0, p.blend, d));
     }
+    return y;
+  }
+  // Craggy rock on the high country (real mountains and the designed Himalaya alike): sharp ribs and serrated crests (ridged noise, 300 m down to 50 m) and the layered ledges of strata
+  // (Ladakh / Spiti): flat treads and short steep risers. It grows with height and with the local relief, so the plain and the low hills (Kaimur, Rajgir: below 700 m) are untouched.
+  // A function of the position only (so every LOD agrees); big cliff faces come from the steep walls of the designed mountain, this roughens them.
+  _crag(gx, gy, e, rel) {
+    const a = sstep(800, 2600, e) * (0.3 + 0.7 * sstep(30, 300, rel));
+    if (a < 0.02) return 0;
+    const m = 0.5 + 0.5 * vnoise(gx * 0.045 + 31.7, gy * 0.045 + 12.3), k = a * (0.35 + 0.65 * m);       // m: where the rock is wild
+    const rg = (f, o) => { const n = 1 - Math.abs(vnoise(gx * f + o, gy * f + o * 0.7)); return n * n; };
+    let y = k * (46 * (rg(0.11, 5.3) - 0.5) + 22 * (rg(0.27, 17.9) - 0.5) + 10 * (rg(0.66, 3.1) - 0.5));
+    const st = 26 + 24 * vnoise(gx * 0.021 + 3.3, gy * 0.021 + 8.1), t = (e + y) / st + 0.9 * vnoise(gx * 0.03 + 7.1, gy * 0.03 + 2.9), fr = t - Math.floor(t);
+    y += 0.5 * k * sstep(0.35, 0.85, m) * (sstep(0.25, 0.75, fr) - fr) * st;                                    // pull the height onto ledges
     return y;
   }
   // 1 on a platform, falling to 0 over its blend ring
@@ -206,7 +222,7 @@ export class Terrain {
       const l0 = H[a * G + 1], l1 = H[(a - 1) * G + 1], l2 = H[(a + 1) * G + 1], r0 = H[a * G + N + 1], r1 = H[(a - 1) * G + N + 1], r2 = H[(a + 1) * G + N + 1];
       d2m = Math.max(d2m, Math.abs(t1 - 2 * t0 + t2), Math.abs(b1 - 2 * b0 + b2), Math.abs(l1 - 2 * l0 + l2), Math.abs(r1 - 2 * r0 + r2));
     }
-    const skirt = Math.max(1.5, st * 0.9 + (level > 1 ? S * 0.01 : 0), 2.5 * d2m);
+    const skirt = Math.max(3, st * 0.9 + (level > 1 ? S * 0.01 : 0), 2.5 * d2m);
     let o = 0;
     for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++, o++) {
       const g = (j + 1) * G + (i + 1), y = H[g], vx = X0 + i * st, vz = Z0 + j * st;
@@ -236,7 +252,7 @@ export class Terrain {
         else { idx[k++] = a; idx[k++] = a2; idx[k++] = b; idx[k++] = b; idx[k++] = a2; idx[k++] = b2; }
       }
     }
-    const mesh = this.r.createMesh({ pos, nrm, col, uv, idx }, { mat: this.mat, radius: S * 0.75 });
+    const mesh = this.r.createMesh({ pos, nrm, col, uv, idx }, { mat: this._in ? this.matIn : this.mat, radius: S * 0.75 });
     const model = new Float32Array(16); model[0] = model[5] = model[10] = model[15] = 1; model[12] = cx; model[13] = yb; model[14] = cz;
     this.stats.built++;
     return { level, ci, cj, mesh, model, used: this.frameNo };
@@ -299,6 +315,11 @@ export class Terrain {
     if (this.frameNo % 60 === 0 || ms > 50) for (const [k, c] of this.chunks) if (c.used < this.frameNo - 240) { this.r.deleteMesh(c.mesh); this.chunks.delete(k); }
   }
   draw() {
+    const cam = this._cam;
+    if (cam) {                                                                                       // the camera under the ground: draw the ground from both sides until it is out again
+      const inside = cam[1] < this.h(cam[0], cam[2]) + 0.8;
+      if (inside !== this._in) { this._in = inside; const mt = inside ? this.matIn : this.mat; for (const c of this.chunks.values()) if (c.mesh) c.mesh.groups[0].mat = mt; }
+    }
     const m = this._dm || (this._dm = new Float32Array(16));
     for (const v of this.visible) {
       if (v.c) { m.set(v.c.model); m[13] -= v.drop; this.r.add(v.c.mesh, m, { cast: false }); }
