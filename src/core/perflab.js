@@ -11,11 +11,10 @@ export class PerfLab {
     const list = [
       ['Everything on (as you play)', () => noop],
       ['Shadows off', () => { const t = r.shadowTex; r.shadowTex = null; return () => { r.shadowTex = t; }; }],
-      ['Grass off', () => patch(r, '_drawGrass', noop)],
       ['All trees off', () => patch(land().treeField, 'draw', noop)],
       ['Leaf-by-leaf trees off (pictures only)', () => { const tf = land().treeField, o = tf.detScale; tf.detScale = 0; return () => { tf.detScale = o; }; }],
       ['Buildings + city off', () => { const u1 = patch(sc().structures, 'draw', noop), u2 = sc().city ? patch(sc().city, 'draw', noop) : noop; return () => { u1(); u2(); }; }],
-      ['Ground / soil patch off', () => patch(land().soil, 'draw', noop)],
+      ['Soil module off', () => patch(land().soil, 'draw', noop)],
       ['Road + land meshes off', () => { const L = land(), a = L.meshes, b = L.furMeshes, c = sc().marks; L.meshes = []; L.furMeshes = []; sc().marks = []; return () => { L.meshes = a; L.furMeshes = b; sc().marks = c; }; }],
       ['Props off', () => { const s = sc(), o = s.props; s.props = []; return () => { s.props = o; }; }],
       ['Smoke / sparks / decals off', () => { const u1 = patch(fx, 'collect', noop), u2 = patch(r, '_drawDecals', noop); return () => { u1(); u2(); }; }],

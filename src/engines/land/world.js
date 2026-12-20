@@ -389,7 +389,7 @@ export class Scene {
   // ---------- drawing ----------
   draw(cam) {
     const { r } = this;
-    if (!this.legacyOn) { if (this.land) this.land.soil.draw(cam); return; }   // away from home: only the deformable soil patch + grass (the terrain itself is drawn by Bharat)
+    if (!this.legacyOn) { if (this.land) this.land.soil.draw(cam); return; }   // away from home: only what the soil module draws, if one is installed (the terrain itself is drawn by Bharat)
     if (this.groundPlane) r.add(this.ground, this._gm || (this._gm = m4.fromTRS(new Float32Array(16), [0, 0, 0], [0, 0, 0, 1], 1)), { cast: false });
     for (const t of this.tarmac) r.add(t.m, t.model, { cast: false });
     for (const m of this.marks) r.add(m, this.markModel, { cast: false });

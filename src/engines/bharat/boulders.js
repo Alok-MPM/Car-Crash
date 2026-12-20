@@ -1,54 +1,119 @@
 // BOULDERS: big rocks on the mountains and in the beds of the mountain rivers.
-//   PLACEHOLDER SHAPES: the rocks are plain lumpy stones made here (6 variants), until Alok's own rocks arrive. Replace `makeVariants()` only; the placement rules below stay.
+//   PLACEHOLDER SHAPES AND SKIN: the rocks are plain lumpy stones made here (6 variants), until Alok's own rocks arrive. Everything he brings goes through ONE door, `setSkin()` (below):
+//   his rock shapes (if any), his rock material / texture (applied to every boulder), his colour rule. The placement rules and the physics never change with the skin.
 //   Placement (deterministic in the global pixel grid, so the same rock stands in the same place after a re-centre and when you come back):
 //     - height: none on the plain; they begin on the low hills (above ~250 m, rare) and thicken toward the high country (thick from ~2000 m), bigger with height;
 //     - steepness: more of them on steep ground (rock fall / scree below the cliffs), fewer on the gentle slopes;
 //     - river beds above ~120 m (the rivers of the mountains): rocks in and beside the channel, smaller ones (water-worn), none on a built-up site (platform / road stamp).
-//   Window: cells of about 14 m round the player (420 m), rebuilt in slices of a few ms when the player has moved 150 m (never in one frame). Big ones (1.3 m and up) within 80 m get a fixed physics
-//   box so a car can hit them (a box is a stand-in for the lumpy shape).
+//     - every rock is sunk into the ground: its underside lies a little under the LOWEST ground of its footprint, so on a steep slope it never hangs in the air on the downhill side.
+//   Window: cells of about 14 m round the player (420 m), rebuilt in slices of a few ms when the player has moved 150 m (never in one frame).
+//   PHYSICS = THE DRAWN ROCK. Every rock of 0.7 m and up within 80 m of the player gets fixed boxes made FROM ITS OWN MESH: a stepped copy of the drawn stone, in a grid of 2, 4, 7 or 12 cells by size (the box tops follow the middle of the surface: on a flank the step is as often above the stone as below it). So nothing hangs in the air and nothing passes through the rock. Bodies are kept per rock (added when the player comes within 80 m, removed beyond 100 m), never torn down and rebuilt together.
 import { Body, GROUP } from '../../core/physics.js';
 
-const R = 420, CELL = 0.4, MOVE = 150, MAXN = 1800, PHYS_R = 80, PHYS_MIN = 1.3, BUDGET_MS = 3;
+const R = 420, CELL = 0.4, MOVE = 150, MAXN = 1800, PHYS_R = 80, PHYS_OUT = 100, PHYS_MIN = 0.7, MAXB = 220, MAXBOX = 2400, BUDGET_MS = 3, EMBED = 0.12;
 const sstep = (a, b, x) => { const t = x < a ? 0 : x > b ? 1 : (x - a) / (b - a); return t * t * (3 - 2 * t); };
 const hash = (a, b, s) => { let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263) + Math.imul(s | 0, 2147483647)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
 
-// ---- the shapes: an icosahedron (subdivided once: 42 vertices, 80 faces) with every vertex pushed in or out; the underside flattened. Unit size (radius about 1).
-function makeVariants() {
+// ---- the placeholder shapes: an icosahedron (subdivided once: 42 vertices, 80 faces) with every vertex pushed in or out; the underside flattened. Unit size (radius about 1).
+//      A variant is { P: [[x,y,z]], N: [[x,y,z]], F: [[a,b,c]] } in unit space (y up). Anything with this shape can be a rock (see setSkin).
+export function makeVariants() {
   const t = (1 + Math.sqrt(5)) / 2;
   const v0 = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]].map((p) => { const l = Math.hypot(...p); return p.map((c) => c / l); });
   const f0 = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+  const AX = [1.0, 1.25, 0.86, 1.15, 0.95, 1.3, 0.9, 1.1], AZ = [1.0, 0.9, 1.2, 0.8, 1.15, 0.85, 1.25, 1.0];     // each variant has its own length / width: the boulders are all one size scale, only the shape differs
   const out = [];
-  for (let vi = 0; vi < 6; vi++) {
+  for (let vi = 0; vi < 8; vi++) {
     const V = v0.map((p) => p.slice()), F = [], mid = new Map();
     const mp = (a, b) => { const k = a < b ? a * 64 + b : b * 64 + a; let i = mid.get(k); if (i === undefined) { const p = [(V[a][0] + V[b][0]) / 2, (V[a][1] + V[b][1]) / 2, (V[a][2] + V[b][2]) / 2], l = Math.hypot(...p); i = V.length; V.push(p.map((c) => c / l)); mid.set(k, i); } return i; };
     for (const [a, b, c] of f0) { const ab = mp(a, b), bc = mp(b, c), ca = mp(c, a); F.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]); }
     const P = V.map((p, i) => {                                                                                      // lumpy: a few big bumps plus an angular facet pattern; the bottom is cut flat
-      const r = 0.74 + 0.5 * hash(i, vi, 11) + 0.18 * Math.sin(p[0] * (2 + vi) + vi) * Math.cos(p[2] * (3 - vi * 0.3) + 1.7 * vi);
-      let x = p[0] * r * (1 + 0.12 * vi * 0.2), y = p[1] * r * 0.78, z = p[2] * r * (1.1 - 0.05 * vi);
+      const r = 0.9 + 0.16 * hash(i, vi, 11) + 0.2 * Math.sin(p[0] * (2 + vi) + vi) * Math.cos(p[2] * (3 - vi * 0.3) + 1.7 * vi);
+      let x = p[0] * r * AX[vi], y = p[1] * r * 0.78, z = p[2] * r * AZ[vi];
       if (y < -0.3) y = -0.3 - (-0.3 - y) * 0.15;
       return [x, y, z];
     });
-    const N = P.map(() => [0, 0, 0]);
-    for (const [a, b, c] of F) {
-      const ux = P[b][0] - P[a][0], uy = P[b][1] - P[a][1], uz = P[b][2] - P[a][2], wx = P[c][0] - P[a][0], wy = P[c][1] - P[a][1], wz = P[c][2] - P[a][2];
-      const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-      for (const i of [a, b, c]) { N[i][0] += nx; N[i][1] += ny; N[i][2] += nz; }
-    }
-    for (const n of N) { const l = Math.hypot(...n) || 1; n[0] /= l; n[1] /= l; n[2] /= l; }
-    out.push({ P, N, F });
+    out.push({ P, N: normals(P, F), F });
   }
   return out;
+}
+function normals(P, F) {
+  const N = P.map(() => [0, 0, 0]);
+  for (const [a, b, c] of F) {
+    const ux = P[b][0] - P[a][0], uy = P[b][1] - P[a][1], uz = P[b][2] - P[a][2], wx = P[c][0] - P[a][0], wy = P[c][1] - P[a][1], wz = P[c][2] - P[a][2];
+    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    for (const i of [a, b, c]) { N[i][0] += nx; N[i][1] += ny; N[i][2] += nz; }
+  }
+  for (const n of N) { const l = Math.hypot(...n) || 1; n[0] /= l; n[1] /= l; n[2] /= l; }
+  return N;
+}
+
+// ---- the physics of one shape (unit space), made from the mesh itself.
+//      A rock is a lump with one top and one underside along every vertical line. The footprint is cut into a G x G grid; in every cell that holds rock a box stands from the highest underside to the
+//      middle of the top surface of the samples inside the cell. So the boxes are a stepped copy of the stone drawn INSIDE it (nothing hangs in the air) and the step is only a fraction of the rock's size
+//      (nothing passes through it). G follows the size of the rock: 2 for a small stone, 4 for a medium one, 6 for a big boulder, 9 for the giants (7 m and up): at most 4 / 14 / 30 / 70 boxes.
+//      boxes[level]: [{ c: [x, y, z] centre, h: [hx, hy, hz] half sizes }] in unit space.
+const LEVELS = [2, 4, 7, 12];
+export function analyse(V) {
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9;
+  for (const p of V.P) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); z0 = Math.min(z0, p[2]); z1 = Math.max(z1, p[2]); }
+  const tb = (x, z) => {                                                                                              // highest and lowest surface of the mesh on the vertical line at (x, z)
+    let top = -Infinity, bot = Infinity;
+    for (const f of V.F) {
+      const A = V.P[f[0]], B = V.P[f[1]], C = V.P[f[2]], det = (B[2] - C[2]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[2] - C[2]);
+      if (Math.abs(det) < 1e-12) continue;
+      const l1 = ((B[2] - C[2]) * (x - C[0]) + (C[0] - B[0]) * (z - C[2])) / det, l2 = ((C[2] - A[2]) * (x - C[0]) + (A[0] - C[0]) * (z - C[2])) / det, l3 = 1 - l1 - l2;
+      if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+      const y = l1 * A[1] + l2 * B[1] + l3 * C[1]; if (y > top) top = y; if (y < bot) bot = y;
+    }
+    return [top, bot];
+  };
+  const cols = (G) => {
+    const out = [], dx = (x1 - x0) / G, dz = (z1 - z0) / G;
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      let n = 0, top = Infinity, tmax = -Infinity, bot = -Infinity, ax0 = 1e9, ax1 = -1e9, az0 = 1e9, az1 = -1e9;
+      for (let v = 0; v < 3; v++) for (let u = 0; u < 3; u++) {
+        const x = x0 + (i + u / 2) * dx, z = z0 + (j + v / 2) * dz, [t, b] = tb(x, z);
+        if (t < -1e8) continue;
+        n++; top = Math.min(top, t); tmax = Math.max(tmax, t); bot = Math.max(bot, b); ax0 = Math.min(ax0, x); ax1 = Math.max(ax1, x); az0 = Math.min(az0, z); az1 = Math.max(az1, z);
+      }
+      if (n < 2) continue;                                                                                            // a sliver at the rim: left out (it is inside the step of the next box anyway)
+      top = (top + tmax) / 2;                                                                                         // the top is the middle of the surface in the cell: on a flank the step is as often above as below the stone, never twice as deep
+      const hx = Math.max((ax1 - ax0) / 2, dx * 0.2), hz = Math.max((az1 - az0) / 2, dz * 0.2), hy = (top - bot) / 2;
+      if (hy < 0.05) continue;
+      out.push({ c: [(ax0 + ax1) / 2, (top + bot) / 2, (az0 + az1) / 2], h: [hx, hy, hz] });
+    }
+    return out;
+  };
+  return { x0, x1, y0, y1, z0, z1, tb, boxes: LEVELS.map(cols) };
 }
 
 export class Boulders {
   // T: Terrain, r: renderer, world: physics world
   constructor({ T, r, world }) {
     this.T = T; this.r = r; this.world = world; this.on = true;
-    this.V = makeVariants();
     this.mat = { kind: 0, base: [1, 1, 1], rough: 0.96, texScale: 1 };
+    this.colour = null;                                                                                              // skin colour rule: (rock) => [r, g, b] (default below)
     this.mesh = null; this.model = new Float32Array(16); this.model[0] = this.model[5] = this.model[10] = this.model[15] = 1;
-    this.bodies = []; this.job = null; this.center = null; this.key = '';
-    this.stats = { n: 0, bodies: 0, ms: 0, builds: 0 };
+    this.bmap = new Map(); this.job = null; this.center = null; this.key = ''; this.list = null;
+    this.stats = { n: 0, bodies: 0, boxes: 0, ms: 0, builds: 0 };
+    this.V = null; this.A = null; this.setSkin({});
+  }
+  // THE DOOR FOR ALOK'S ROCKS. All fields are optional; what is missing stays the placeholder.
+  //   variants: [{ P: [[x,y,z]...], N: [[nx,ny,nz]...], F: [[a,b,c]...] }]   rock shapes in unit space (radius about 1, y up, the underside at the lowest y; any number of shapes)
+  //   material: a renderer material ({ kind, base, rough, texScale, map ...}) used for EVERY boulder: his rock texture goes here
+  //   colour:   (rock) => [r, g, b]   per-rock vertex tint (rock = { s, t, e, river }); return [1,1,1] to show his texture untouched
+  // Physics follows the shapes by itself (the boxes are made from whatever mesh is set here).
+  setSkin({ variants, material, colour } = {}) {
+    if (variants && variants.length) { this.V = variants.map((v) => ({ P: v.P, N: v.N || normals(v.P, v.F), F: v.F })); } else if (!this.V || variants === null) this.V = makeVariants();
+    this.A = this.V.map(analyse);
+    if (material) this.mat = material;
+    if (colour !== undefined) this.colour = colour;
+    if (this.mesh || this.bmap.size) this._clear();                                                                   // the rocks standing now are rebuilt with the new skin
+  }
+  // no rock within r metres of (x, z): the place where the player is put down (developer teleport) must not be inside a boulder. Zones are kept in global pixel coordinates (they survive a re-centre).
+  clear(x, z, r = 40) {
+    const p = this.T.toPix(x, z); (this.zones || (this.zones = [])).push({ gx: p[0], gy: p[1], r }); if (this.zones.length > 8) this.zones.shift();
+    this._clear();
   }
   // rules: how likely is a rock in this cell, how big (all from height, slope, river)
   _density(x, z, e, rv) {
@@ -85,12 +150,19 @@ export class Boulders {
       const x = (px - T.gx0) * T.sx, z = (py - T.gy0) * T.sz, d = Math.hypot(x - J.pl[0], z - J.pl[1]);
       if (d > R) continue;
       if (T.stampW(x, z) > 0.01) continue;                                                                          // a platform / road / construction site: no rocks
+      if (this.zones) { let cl = false; for (const q of this.zones) if (Math.hypot((px - q.gx) * T.sx, (py - q.gy) * T.sz) < q.r) { cl = true; break; } if (cl) continue; }   // a clear zone (where the player was put down)
       const y = T.h(x, z), e = T.E0 + y;
       if (e < 120) continue;
       const rv = e < 1800 ? T.rivers.eval(x, z) : null, dn = this._density(x, z, e, rv);
       if (!dn || h0 > dn.p) continue;
-      const u = hash(ci, cj, 4), size = dn.sz * (0.35 + 5.5 * u * u * u * u) * (0.7 + 0.6 * hash(ci, cj, 5));
-      J.list.push({ x, y, z, d, s: Math.min(size, 16), yaw: hash(ci, cj, 6) * 6.283, v: (hash(ci, cj, 7) * 6) | 0, a: 0.8 + 0.5 * hash(ci, cj, 8), b: 0.75 + 0.5 * hash(ci, cj, 9), t: hash(ci, cj, 10), e, river: dn.river });
+      const u = hash(ci, cj, 4), size = Math.min(16, dn.sz * (0.35 + 5.5 * u * u * u * u) * (0.7 + 0.6 * hash(ci, cj, 5)));
+      const v = (hash(ci, cj, 7) * this.V.length) | 0, yaw = hash(ci, cj, 6) * 6.283;
+      // sunk into the ground: the underside goes a little under the LOWEST ground of the footprint (8 points round the rock), so no rock hangs in the air on the downhill side
+      const A = this.A[v], ext = 0.7 * size * Math.max(A.x1, -A.x0, A.z1, -A.z0);
+      let low = y;
+      for (let q = 0; q < 8; q++) { const an = q * 0.7854, hq = T.h(x + Math.cos(an) * ext, z + Math.sin(an) * ext); if (hq < low) low = hq; }
+      const sy = size * 0.9, yo = low - A.y0 * sy - EMBED * size;
+      J.list.push({ id: ci * 1000003 + cj, x, y: yo, z, ground: y, d, s: size, yaw, v, t: hash(ci, cj, 10), e, river: dn.river });
     }
     if (J.i < J.n) return;
     this.job = null; this.center = J.pl; this.key = J.key;
@@ -100,46 +172,72 @@ export class Boulders {
     const t0 = performance.now();
     list.sort((a, b) => a.d - b.d); if (list.length > MAXN) list.length = MAXN;
     let nv = 0, nf = 0; for (const b of list) { const V = this.V[b.v]; nv += V.P.length; nf += V.F.length; }
-    this.list = list;
+    this.list = list; this._grid = new Map();
+    for (const b of list) { const k = Math.floor(b.x / 32) + ':' + Math.floor(b.z / 32); const c = this._grid.get(k); if (c) c.push(b); else this._grid.set(k, [b]); }
     if (this.mesh) { this.r.deleteMesh(this.mesh); this.mesh = null; }
     if (!list.length) { this.stats.n = 0; return; }
     const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = new Uint32Array(nf * 3);
     let o = 0, k = 0;
     for (const b of list) {
-      const V = this.V[b.v], c = Math.cos(b.yaw), s = Math.sin(b.yaw), sx = b.s * b.a, sy = b.s * 0.9, sz = b.s * b.b;
-      const cold = b.river ? 0.46 : sstep(1800, 4200, b.e);                                                          // water-worn river stones are paler; high rock is greyer, low rock browner
-      const tone = 0.45 + 0.35 * b.t, cr = (0.33 + 0.1 * cold) * tone, cg = (0.30 + 0.1 * cold) * tone, cb = (0.26 + 0.11 * cold) * tone;
+      const V = this.V[b.v], c = Math.cos(b.yaw), s = Math.sin(b.yaw), sx = b.s, sy = b.s * 0.9, sz = b.s;
+      let cr, cg, cb;
+      if (this.colour) { const q = this.colour(b); cr = q[0]; cg = q[1]; cb = q[2]; }
+      else {
+        const cold = b.river ? 0.46 : sstep(1800, 4200, b.e);                                                        // water-worn river stones are paler; high rock is greyer, low rock browner
+        const tone = 0.45 + 0.35 * b.t; cr = (0.33 + 0.1 * cold) * tone; cg = (0.30 + 0.1 * cold) * tone; cb = (0.26 + 0.11 * cold) * tone;
+      }
       const base = o;
       for (let i = 0; i < V.P.length; i++, o++) {
         const p = V.P[i], n = V.N[i], lx = p[0] * sx, ly = p[1] * sy, lz = p[2] * sz;
-        pos[o * 3] = b.x + lx * c + lz * s; pos[o * 3 + 1] = b.y + ly + sy * 0.08; pos[o * 3 + 2] = b.z - lx * s + lz * c;
+        pos[o * 3] = b.x + lx * c + lz * s; pos[o * 3 + 1] = b.y + ly; pos[o * 3 + 2] = b.z - lx * s + lz * c;
         nrm[o * 3] = n[0] * c + n[2] * s; nrm[o * 3 + 1] = n[1]; nrm[o * 3 + 2] = -n[0] * s + n[2] * c;
         const sh = 0.82 + 0.3 * (n[1] * 0.5 + 0.5);
         col[o * 3] = cr * sh; col[o * 3 + 1] = cg * sh; col[o * 3 + 2] = cb * sh;
+        // texture coordinates: a box mapping at real size (1 unit = 1 m), so a texture has the same grain on a small and on a big rock
+        const ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2]);
+        if (ay >= ax && ay >= az) { uv[o * 2] = lx; uv[o * 2 + 1] = lz; } else if (ax >= az) { uv[o * 2] = lz; uv[o * 2 + 1] = ly; } else { uv[o * 2] = lx; uv[o * 2 + 1] = ly; }
       }
       for (const f of V.F) { idx[k++] = base + f[0]; idx[k++] = base + f[1]; idx[k++] = base + f[2]; }
     }
     this.mesh = this.r.createMesh({ pos, nrm, col, uv, idx }, { mat: this.mat, radius: R + 50 });
     this.stats.n = list.length; this.stats.builds++; this.stats.ms = performance.now() - t0;
   }
-  // fixed physics boxes for the big rocks near the player
+  // is (x, z) inside a boulder (grown by pad metres)? Used by the vegetation / placement code: nothing grows through a rock. (a rock counts as a disc of 0.9 of its size)
+  rockNear(x, z, pad = 0) {
+    if (!this._grid) return false;
+    const ci = Math.floor(x / 32), cj = Math.floor(z / 32);
+    for (let j = cj - 1; j <= cj + 1; j++) for (let i = ci - 1; i <= ci + 1; i++) { const c = this._grid.get(i + ':' + j); if (c) for (const b of c) if (Math.hypot(b.x - x, b.z - z) < b.s * 0.9 + pad) return true; }
+    return false;
+  }
+  // fixed physics boxes for the rocks near the player: one body per rock, made from the rock's own mesh
   _bodies(pl) {
     if (!this.list || !this.list.length) { this._dropBodies(); return; }
-    this._bt = (this._bt || 0) - 1; if (this._bt > 0) return; this._bt = 30;
-    this._dropBodies();
-    let n = 0;
+    this._bt = (this._bt || 0) - 1; if (this._bt > 0) return; this._bt = 10;
+    const keep = new Set(); let fresh = 0;
     for (const b of this.list) {
-      if (b.s < PHYS_MIN || Math.hypot(b.x - pl[0], b.z - pl[2]) > PHYS_R) continue;
-      const sy = Math.sin(b.yaw / 2), cy = Math.cos(b.yaw / 2);
-      const body = new Body({ fixed: true, raycast: true, pos: [b.x, b.y + b.s * 0.3, b.z], q: [0, sy, 0, cy], fric: 0.8, group: GROUP.STATIC });
-      body.addBox([b.s * b.a * 0.62, b.s * 0.55, b.s * b.b * 0.62], [0, 0, 0]);
-      body.boulder = true; this.world.add(body); this.bodies.push(body);
-      if (++n >= 160) break;
+      if (b.s < PHYS_MIN) continue;
+      const d = Math.hypot(b.x - pl[0], b.z - pl[2]), has = this.bmap.has(b.id);
+      if (d > (has ? PHYS_OUT : PHYS_R)) continue;
+      if (has) { keep.add(b.id); continue; }
+      if (this.bmap.size + fresh >= MAXB || fresh >= 30 || this.stats.boxes >= MAXBOX) continue;
+      const body = this._makeBody(b); if (!body) continue;
+      this.world.add(body); this.bmap.set(b.id, body); keep.add(b.id); fresh++;
     }
-    this.stats.bodies = n;
+    let gone = null;
+    for (const [id, body] of this.bmap) if (!keep.has(id)) (gone || (gone = [])).push([id, body]);
+    if (gone) { this.world.removeMany(gone.map((g) => g[1])); for (const g of gone) this.bmap.delete(g[0]); }
+    this._count();
   }
-  _dropBodies() { if (this.bodies.length) { this.world.removeMany(this.bodies); this.bodies.length = 0; } this.stats.bodies = 0; }
-  _clear() { this._dropBodies(); if (this.mesh) { this.r.deleteMesh(this.mesh); this.mesh = null; } this.list = null; this.center = null; this.job = null; this.stats.n = 0; }
+  _makeBody(b) {
+    const L = b.s < 1.2 ? 0 : b.s < 3 ? 1 : b.s < 7 ? 2 : 3, bx = this.A[b.v].boxes[L]; if (!bx || !bx.length) return null;
+    const sy = b.s * 0.9, hy = Math.sin(b.yaw / 2), hw = Math.cos(b.yaw / 2);
+    const body = new Body({ fixed: true, raycast: true, pos: [b.x, b.y, b.z], q: [0, hy, 0, hw], fric: 0.8, group: GROUP.STATIC });
+    for (const k of bx) body.addBox([k.h[0] * b.s, k.h[1] * sy, k.h[2] * b.s], [k.c[0] * b.s, k.c[1] * sy, k.c[2] * b.s]);
+    body.boulder = true; return body;
+  }
+  _count() { let n = 0; for (const b of this.bmap.values()) n += b.shapes.length; this.stats.bodies = this.bmap.size; this.stats.boxes = n; }
+  _dropBodies() { if (this.bmap.size) { this.world.removeMany([...this.bmap.values()]); this.bmap.clear(); } this.stats.bodies = 0; this.stats.boxes = 0; }
+  _clear() { this._dropBodies(); if (this.mesh) { this.r.deleteMesh(this.mesh); this.mesh = null; } this.list = null; this._grid = null; this.center = null; this.job = null; this.stats.n = 0; }
   draw() { if (this.on && this.mesh) this.r.add(this.mesh, this.model, { cast: false }); }
   // everything goes (the layer is switched off, or Bharat is left)
   dispose() { this._clear(); }

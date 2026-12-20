@@ -9,7 +9,7 @@
 //  Bihar (the first state layer) has its own provinces: the pale silty khadar by the rivers, the black clay of the tal (Barh-Mokama, Kanwar), the red laterite of the south hills and the Kaimur plateau,
 //  the dark wet Terai under Nepal. Rivers add their own sand (rivers.js).
 //  Moisture is a static regional value for now (no rain / water here: the water engine comes later and will move `wet` through setSeason()).
-import { SI, SN } from './soilmap.js';
+import { SI, SN, SMAX, DUMP } from './soilset.js';
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const hash2 = (i, j) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -34,7 +34,14 @@ const LATERITE = [0.30, 0.115, 0.055], TALC = [0.07, 0.06, 0.05], PALE = [0.30, 
 const LITTER = [0.07, 0.065, 0.04];
 
 export class Regions {
-  constructor() { this.season = 0; this._f = [0, 0, 0, 0]; this.sw = new Float32Array(SN); this.tone = 1; this.nbv = 0; }
+  constructor() { this.season = 0; this._f = [0, 0, 0, 0]; this.sw = new Float32Array(SMAX + 1); this.tone = 1; this.nbv = 0; this.mountainSoil = null; this._mc = { put: (name, w) => { const i = SI[name]; if (i !== undefined) this.sw[i] = w; } }; }
+  // THE DOOR FOR THE MOUNTAIN SOILS (Alok's two): a function fn(c) called for every ground sample in the mountains (above 450 m, Bihar frame), AFTER the plain's soils have faded out and the rock /
+  // snow shares are known, BEFORE the rock and snow take their share. c = { e (m above sea), lat, ny (1 = flat), steep (0..1), rockK, snow, alp (0..1 alpine), n1, n2 (noise -1..1), m (moisture),
+  // gx, gy (global pixel), put(name, weight) }. It writes the weight of each of its soils with c.put('his_soil_key', w); the keys are those of the installed soil set (src/modules/soilset.js: the two
+  // mountain soils are entries of that set like the others; an unknown key is ignored), weights summing to <= 1 - rockK - snow. c is ONE object reused for every sample: read it, never keep it.
+  // The ground window, the chunk colours and the HUD name all read the weights afterwards, nothing else has to change.
+  // Install with Bharat.setMountainSoil(fn); null removes it. Until then the mountains are rock / scree / snow and the forest floor as before.
+  setMountainSoil(fn) { this.mountainSoil = fn || null; }
   setSeason(wet) { this.season = wet; }                       // -1 .. +1, added to the moisture of every place (the water engine will drive this)
   // the part of the climate that changes over hundreds of km (monsoon belts, deserts): aridity before the height terms. Cheap to cache per chunk.
   base(lat, lon) {
@@ -55,7 +62,7 @@ export class Regions {
   // ground at a point (a0 = base(lat, lon)). gx, gy: absolute global pixel coordinates (so fields are the same in every frame); e: metres above sea level; ny: slope (1 = flat).
   // res: metres between the samples (0.5 for the soil window, 4 .. 128 for the terrain chunks): detail smaller than that is averaged away, so a far chunk is not speckled.
   // out: [r, g, b (colour, before the lawn shader's own tint), moisture 0..1, cover code 0..1, hard 0/1]
-  // kh: how much of the plain is young river alluvium (0 .. 1, from rivers.khadar). Besides the colour this fills this.sw: the weight of each of Gemini's twelve soils here (soilmap.js, sums to <= 1)
+  // kh: how much of the plain is young river alluvium (0 .. 1, from rivers.khadar). Besides the colour this fills this.sw: the weight of each soil of the installed soil set here (soilset.js, sums to <= 1)
   at(a0, lat, e, ny, gx, gy, out, res = 0.5, kh = 0.4) {
     const lon = gx / 1048576 * 360 - 180;                                  // pixel -> degrees (zoom 12, 256 px tiles)
     let A = a0 + sstep(2800, 4300, e) * 0.35 * (lat > 29 ? 1 : 0.4) - sstep(900, 2200, e) * (1 - sstep(2800, 3600, e)) * 0.18;   // high and dry: Ladakh, Spiti; mid-height mountains catch the rain
@@ -112,7 +119,7 @@ export class Regions {
     }
     // forest belts and meadow with height (the trees themselves come with the forest layer)
     if (A < 0.6) g = mixc(g, mixc(LITTER, soil, 0.2), sstep(1500, 2000, e) * (1 - sstep(3000, 3400, e)) * 0.8);
-    // ---- Gemini's soils: which one lies here (weights; the colour and moisture they give are put together in terrain.js once the rivers have added theirs)
+    // ---- the soil set's soils: which one lies here (weights; the colour and moisture they give are put together in terrain.js once the rivers have added theirs)
     const W = this.sw; W.fill(0);
     const inB = sstep(23.9, 24.5, lat) * (1 - sstep(27.4, 28.0, lat)) * sstep(82.6, 83.4, lon) * (1 - sstep(88.2, 88.9, lon));
     if (inB > 0.01) {
@@ -131,7 +138,7 @@ export class Regions {
         const aP = ampv * fP + (1 - ampv) * 0.12, aD = ampv * fD + (1 - ampv) * Math.min(0.16, pad * 0.2), keep = 1 - aP - aD;
         wK *= keep; wB *= keep; wT *= keep; wP = aP; wD = aD;
       }
-      W[SI.khadar] = wK * inB; W[SI.bhangar] = wB * inB; W[SI.tal_clay] = wT * inB; W[SI.ploughed] = wP * inB; W[SI.paddy] = wD * inB;
+      W[SI.khadar ?? DUMP] = wK * inB; W[SI.bhangar ?? DUMP] = wB * inB; W[SI.tal_clay ?? DUMP] = wT * inB; W[SI.ploughed ?? DUMP] = wP * inB; W[SI.paddy ?? DUMP] = wD * inB;   // a name the installed soil set does not have goes to the dump slot (ignored)
     }
     // bare rock / scree / snow. The designed Himalaya of the north (design.js, "sankshipt roop": a short range, so its snowline and rock line stand lower than the real ones) starts these 550 m lower;
     // the plain's soils end where the mountains begin (above about 450 m they fade out, the forest floor / meadow / scree / snow ground takes over)
@@ -147,6 +154,7 @@ export class Regions {
     g = mixc(g, [0.78, 0.8, 0.83], snow);
     if (snow > 0.5) hard = 1;
     if (rockK > 0.4 || snow > 0.2) { cover = COVER.BARE; m = 0.4; }          // rock / scree / snow: not dry-cracked, not mud
+    if (this.mountainSoil && bihar && e > 450) { const c = this._mc; c.e = e; c.lat = lat; c.ny = ny; c.steep = steep; c.rockK = rockK; c.snow = snow; c.alp = alp; c.n1 = n1; c.n2 = n2; c.m = m; c.gx = gx; c.gy = gy; this.mountainSoil(c); }
     { const sk = (1 - rockK) * (1 - Math.min(1, snow * 1.6)); if (sk < 1) for (let i = 0; i < SN; i++) W[i] *= sk; }   // rock and snow are not soil
     this.lastSoil = soil;                                                       // the bare soil colour here (clods thrown by a wheel are this colour, whatever grows on it)
     this.tone = tone; this.nbv = 0.05 * nb;

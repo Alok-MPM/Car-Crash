@@ -150,11 +150,13 @@ uniform vec2 uEyeXZ;       // true eye position (the fragment position is eye-re
 uniform highp sampler2D uTG;   // terrain window ground: rgb = sqrt(colour), a = cover * 50 + moisture * 49 (nearest)
 uniform vec4 uTO;          // terrain window origin x, z, size, 1 = on
 uniform highp sampler2D uTI;           // terrain window: Gemini soil ids (r = soil 1, g = soil 2, b = share of soil 2, a = loose stones), unit 7
-uniform highp sampler2DArray uSoilA;   // Gemini's twelve soils, one layer each (unit 8): albedo (sRGB) + local roughness
+uniform highp sampler2DArray uSoilA;   // the installed soil set, one layer per soil (unit 8): albedo (sRGB) + local roughness
 uniform highp sampler2DArray uSoilB;   // (unit 9): normal x, normal y, crack field, height
 uniform highp sampler2DArray uSoilC;   // (unit 10): the cut side profile of each soil (strata), what a pit wall shows
-uniform vec4 uSoilM[12];               // mean colour of each soil texture (linear) + 1 once that soil is baked and uploaded
-uniform vec4 uSoilP[12];               // roughness dry, roughness wet, mean local roughness, total depth of the strata (m)
+uniform vec4 uSoilM[24];               // mean colour of each soil texture (linear) + 1 once that soil is baked and uploaded
+uniform float uVegAvg;                // 1 while a vegetation module is installed: far away the ground takes on the average of soil + blades. 0 = nothing grows, the ground stays plain soil colour at any distance
+uniform float uSoilK[24];             // 1 = this soil's tile is never turned / shifted (straight furrows must stay parallel); set by the soil set (aligned: true)
+uniform vec4 uSoilP[24];               // roughness dry, roughness wet, mean local roughness, total depth of the strata (m)
 uniform float uSoilTex;                // 1 = the soil library is bound
 uniform float uNear2;   // kind 11 (tree pictures): squared radius around the eye inside which pictures are hidden because the real 3D tree is drawn
 uniform vec4 uLP[4], uLD[4], uLC[4];
@@ -213,13 +215,13 @@ float pebbles(vec2 gp, float pw, out float shade){
   shade = h21(i + 2.2);
   return (1. - smoothstep(rad * .75, rad, length(f - o))) * bl(38., pw);
 }
-const vec2 GNS = vec2(1., 1.);   // Gemini's normal map: n.xy = -(dh/dx, dh/dv) (checked against his height channel), v along world z
-// ---- GEMINI'S SOILS. The ground is cut into 4 m cells with ragged borders; each cell shows the 1 m soil tile in its own orientation (mirrored / turned / shifted: only integer-matrix changes, so the tile stays seamless),
+const vec2 GNS = vec2(1., 1.);   // the soil normal map convention: n.xy = -(dh/dx, dh/dv) (B texture: r, g = n.xy * 0.5 + 0.5, b = crack field, a = height), v along world z
+// ---- THE SOIL SET'S TEXTURES. The ground is cut into 4 m cells with ragged borders; each cell shows the 1 m soil tile in its own orientation (mirrored / turned / shifted: only integer-matrix changes, so the tile stays seamless),
 // and the borders are crossfaded over 0.3 m. The tile therefore never repeats as a pattern. Gradients come from the unwrapped world coordinate (textureGrad), so mip level and anisotropy stay right across cells.
 void gsTap(float layer, vec2 gp, vec2 cell, vec2 dx, vec2 dy, bool wantB, float wgt, inout vec4 A, inout vec4 B){
   vec2 cm = mod(cell, 128.);
   float r1 = h21(cm + 13.1), r2 = h21(cm + 71.7), o = floor(h21(cm + 5.3) * 8.);
-  if (layer > 1.5 && layer < 2.5) { r1 = 0.; r2 = 0.; o = 0.; }    // ploughed soil: straight parallel furrows must stay parallel and in phase, so its tile is never turned or shifted (a plain 1 m repeat of furrows is not noticeable)
+  if (uSoilK[int(layer + .5)] > .5) { r1 = 0.; r2 = 0.; o = 0.; }    // ploughed soil: straight parallel furrows must stay parallel and in phase, so its tile is never turned or shifted (a plain 1 m repeat of furrows is not noticeable)
   vec2 uv = gp - cell * 4. + vec2(r1, r2);
   bool mx = mod(o, 2.) > 0.5, my = mod(floor(o * 0.5), 2.) > 0.5, sw = o > 3.5;
   if (mx) { uv.x = -uv.x; dx.x = -dx.x; dy.x = -dy.x; }
@@ -434,7 +436,7 @@ void main(){
     }
     vec2 gp = vWorldMod.xz * uTexScale;
     float pwg = pw * uTexScale;
-    // ---- which of Gemini's soils lies here (the window's id texture; the lookup is warped a little so the borders between soils are ragged, not cell-shaped)
+    // ---- which of the soil set's soils lies here (the window's id texture; the lookup is warped a little so the borders between soils are ragged, not cell-shaped)
     float gk = 0., gsd = 0., w1 = 0., w2 = 0., gpa = 0., i1 = 0., i2 = 0.; vec2 gwarp = vec2(0.);
     if (tg && uSoilTex > 0.5 && uTO.w > 0.5) {
       vec2 aw2 = vPosRel.xz + uEyeXZ, wl = aw2 - uTO.xy;
@@ -483,10 +485,10 @@ void main(){
         // standing crop: faint rows
         vec2 fc = floor(gp / 90.); float ang = h21(fc + 9.) * 3.1416;
         float fu = dot(gp, vec2(cos(ang), sin(ang))) * 6.2832 / 0.5;
-        albedo *= mix(1., 0.82 + 0.2 * (0.5 + 0.5 * sin(fu)), (1. - smoothstep(20., 80., ddt)) * bl(2., pwg));
+        albedo *= mix(1., 0.82 + 0.2 * (0.5 + 0.5 * sin(fu)), (1. - smoothstep(20., 80., ddt)) * bl(2., pwg) * uVegAvg);   // crop rows: only while something grows (vegetation module)
       }
       // far away only: the blades are too small to draw beyond ~20 m, so the ground takes on the average of soil + blade area (what a real field looks like from a distance). Near the camera: 0, the soil stays soil.
-      float vegK = smoothstep(6., 50., dist);
+      float vegK = smoothstep(6., 50., dist) * uVegAvg;
       if (vegK > 0.001 && cov > 0.1 && cov < 4.) {
         float wG = smoothstep(0.1, 0.2, cov) * (1. - smoothstep(0.3, 0.4, cov)), wC = smoothstep(0.6, 0.7, cov) * (1. - smoothstep(0.82, 0.9, cov)), wR = smoothstep(0.82, 0.9, cov);
         float gdn = clamp(0.45 + 0.9 * (moist - 0.3), 0.06, 0.78), age = clamp(0.83 - 1.15 * moist, 0., 1.);
@@ -502,7 +504,7 @@ void main(){
       albedo = mix(albedo, vec3(0.05, 0.034, 0.02), smoothstep(0.7, 0.95, moist) * 0.4 * (1. - gk));
       rough = mix(rough, 0.3, wetT * 0.8 * (1. - gk));
     }
-    // ---- GEMINI'S SOIL TEXTURES on top of the soil colour: the colour (moisture-dependent, from the soil table) stays; his texture gives the grain, crumbs, cracks, furrows, kankar, ripples, pebbles. Roughness and normal come from his maps too.
+    // ---- THE SOIL SET'S TEXTURES on top of the soil colour: the colour (moisture-dependent, from the soil table) stays; his texture gives the grain, crumbs, cracks, furrows, kankar, ripples, pebbles. Roughness and normal come from his maps too.
     if (gk > 0.003) {
       bool nB = ddt < 36.;
       vec2 gq = gp + gwarp * 2.;
@@ -563,7 +565,7 @@ void main(){
           sc *= 0.88 + 0.24 * vn2(gp * 0.35 + 41.);                                                  // patchy: the soil is never one colour
           float wm = smoothstep(0.12, 0.7, moist);                                                   // 0 = dry soil, 1 = soaked: a dry soil stays pale and dusty when it is pressed or dug, only a wet one goes dark
           if (gk > 0.02) {
-            // Gemini's cut profile of this soil: the strata (his layers, wavy boundaries, cracks, kankar) down the pit wall, 0.6 m of depth over the texture's height
+            // the cut profile of this soil: the strata (its layers, wavy boundaries, cracks, kankar) down the pit wall, 0.6 m of depth over the texture's height
             int kc = max(int(w1 >= w2 ? i1 : i2) - 1, 0);
             vec3 side = textureLod(uSoilC, vec3(gp.x + gp.y, clamp(dd / uSoilP[kc].w, 0., 0.999), float(kc)), clamp(log2(max(pwg * 220., 1.)), 0., 6.)).rgb * mix(1., 0.8, wm);
             sc = mix(sc, side * (0.9 + 0.2 * vn2(gp * 0.35 + 41.)), clamp(gk * 1.4, 0., 1.));
@@ -1014,134 +1016,7 @@ void main(){
   else outCol = vec4(vCol.rgb * a, a);
 }`;
 
-// ---------------------------------------------------------------- real grass: instanced tufts rooted in the soil
-// One draw call per layer. Nothing is stored per tuft: instance id -> an absolute 2D cell index -> hashes give position, height class, blade fan and colour, so the same tuft is
-// always at the same place however the camera moves. The soil field decides what is left of it: gone where the grass is torn off, in a pit, under spoil or outside the deformable
-// lawn; flattened and leaning where the tyres pressed it; the ground height (pits, heaps) lifts and sinks the root. Blades are 5-vertex strips (base, middle, tip), wind-bent.
-export const VS_GRASS = /* glsl */ `#version 300 es
-precision highp float;
-precision highp sampler2D;
-layout(location=0) in vec4 aB;           // x, y = blade root in the tuft disc, z = blade index, w = vertex 0..4 (baseL, baseR, midL, midR, tip)
-uniform mat4 uVP, uLightVP;
-uniform vec3 uEye;                       // true eye position
-uniform vec4 uG;                         // cell size, cells per side, origin cell x, origin cell z
-uniform vec4 uC;                         // window centre x, z, half size, layer (0 = near, 1 = far ring)
-uniform vec4 uC0;                        // near window centre x, z, half size, blade count
-uniform vec4 uP;                         // density, height scale, pixel size per metre of distance, bend
-uniform vec4 uSoilO;
-uniform vec4 uGR;                         // region: density factor, height factor, dryness (straw colour), crop growth 0..1
-${TERR_GLSL}
-uniform vec4 uCarA[6], uCarB[6];         // cars near the eye: centre x, z, forward x, z / half length, half width (tufts under a body are pressed flat)
-uniform float uNCars;
-uniform sampler2D uSoil, uMeta;
-${COMMON_ENV}
-out vec3 vCol; out vec3 vPosRel; out vec3 vN; out vec4 vShadow; out float vT;
-void collapse(){ gl_Position = vec4(2., 2., 2., 1.); vCol = vec3(0.); vPosRel = vec3(0.); vN = vec3(0., 1., 0.); vShadow = vec4(0.); vT = 0.; }
-void main(){
-  // instance id -> cell through a multiplicative permutation, so drawing only the first k instances thins the grass evenly everywhere (the density governor)
-  float n = uG.y;
-  uint pid = (uint(gl_InstanceID) * 2531u) % uint(n * n);
-  float id = float(pid);
-  vec2 cell = vec2(uG.z + mod(id, n), uG.w + floor(id / n));
-  float h1 = h21(cell * 0.731 + 1.7), h2 = h21(cell * 1.371 + 5.3), h3 = h21(cell * 2.113 + 9.1), h4 = h21(cell * 0.337 + 13.7), h5 = h21(cell * 1.913 + 21.3);
-  vec2 pos = (cell + vec2(h1, h2)) * uG.x;
-  // window weights: the near grid fades out toward its border, the far ring fades in there (and out at its own border), so layers cross-fade without a seam
-  vec2 d0 = abs(pos - uC0.xy) / uC0.z, d1 = abs(pos - uC.xy) / uC.z;
-  float c0 = max(d0.x, d0.y), c1 = max(d1.x, d1.y);
-  float lay = uC.w;                                                                      // 0 near, 1 far ring, 2 dense short turf right round the eye
-  float w = lay < 0.5 ? 1. - smoothstep(0.76, 1., c0) : lay < 1.5 ? smoothstep(0.76, 1., c0) * (1. - smoothstep(0.8, 1., c1)) : 1. - smoothstep(0.7, 1., c1);
-  float dens = (0.62 + 0.38 * vn2(pos * 0.35 + 7.)) * uGR.x;           // bald-ish and thick patches (and thin where the region is dry)
-  float bi = aB.z;
-  if (w < 0.01 || h5 > dens || bi >= uC0.w) { collapse(); return; }
-  vec2 tc = pos / uSoilO.z;
-  vec4 sv = textureLod(uSoil, tc, 0.);
-  float meta = textureLod(uMeta, tc, 0.).r;
-  float dep = sv.r * 0.6, mound = sv.a * 0.2, torn = sv.g, comp = sv.b;
-  // meta codes: 255 lawn / meadow, 200 green crop, 170 ripe crop, 140 bare or ploughed soil (no grass), 0 hard ground
-  float mkind = meta > 0.9 ? 0. : meta > 0.74 ? 1. : meta > 0.64 ? 2. : 3.;
-  float vis = step(0.5, meta) * step(mkind, 2.5) * (1. - smoothstep(0.22, 0.62, torn)) * (1. - smoothstep(0.01, 0.032, dep)) * (1. - smoothstep(0.008, 0.026, mound));
-  // height classes: mostly short (3-8 cm), some medium, a few tall tufts (16-30 cm)
-  float hgt = h3 < 0.7 ? 0.035 + 0.045 * h4 : h3 < 0.93 ? 0.08 + 0.07 * h4 : 0.16 + 0.14 * h4;
-  if (lay > 1.5) hgt = h3 < 0.88 ? 0.02 + 0.03 * h4 : 0.05 + 0.05 * h4;               // the carpet: short turf, mostly 2-5 cm
-  hgt *= uP.y * uGR.y * (lay > 0.5 && lay < 1.5 ? 1.35 : 1.);
-  if (mkind > 0.5) { hgt = (0.38 + 0.4 * h4) * (0.25 + 0.75 * uGR.w); if (lay > 1.5) hgt *= 0.55; }      // standing wheat / paddy: knee high, thick
-  float pressed = clamp(comp * 1.25, 0., 1.);
-  for (int ci = 0; ci < 6; ci++) {
-    if (float(ci) >= uNCars) break;
-    vec2 dc = pos - uCarA[ci].xy; float al = dot(dc, uCarA[ci].zw), ac = dot(dc, vec2(-uCarA[ci].w, uCarA[ci].z));
-    vec2 ex = vec2(uCarB[ci].x + 0.04, uCarB[ci].y + 0.04) - abs(vec2(al, ac));
-    pressed = max(pressed, smoothstep(-0.1, 0.12, min(ex.x, ex.y)) * 0.95);        // under the body the blades are held down
-  }
-  float H = hgt * w * vis * (1. - 0.78 * pressed);
-  if (H < 0.004) { collapse(); return; }
-  float gy = 0.0045 + mound - dep - 0.012 + (uTO.w > 0.5 ? terrH(pos) : 0.);               // rooted a little below the surface (and on the real ground)
-  float k = bi + 1.;
-  float bs = h21(vec2(k * 3.17 + h1 * 11., h2 * 7. + k));                 // per blade
-  float bs2 = h21(vec2(k * 1.91 + h3 * 13., h4 * 5. + k * 2.3));
-  float a = (bi + bs * 0.8) / uC0.w * 6.28318 + h1 * 6.28318;
-  vec2 dir = vec2(cos(a), sin(a));
-  float rt = (lay < 0.5 ? 0.04 : lay < 1.5 ? 0.06 : 0.022) * (0.5 + h4) * (0.35 + 0.65 * fract(bs * 5.7 + 0.3));
-  vec3 root = vec3(pos.x + dir.x * rt, gy, pos.y + dir.y * rt);
-  float bh = H * (0.55 + 0.45 * bs2);
-  float lean = (0.18 + 0.5 * bs) * bh + pressed * 0.55 * bh;           // blades splay outward; pressed grass lies down
-  float gust = sin(uTime * 1.6 + pos.x * 0.31 + pos.y * 0.23) * 0.5 + sin(uTime * 3.4 + pos.x * 0.9 + h1 * 40.) * 0.18;
-  vec2 wind = vec2(0.9, 0.5) * gust * bh * 0.32;
-  float dist = length(root - vec3(uEye.x, root.y, uEye.z)) + 0.3;
-  float pix = dist * uP.z;
-  float bw = max((lay > 1.5 ? 0.0011 : 0.0016) + 0.011 * bh, 0.55 * pix); bw = min(bw, 0.03);
-  vec2 side = vec2(-dir.y, dir.x);
-  float t = aB.w < 1.5 ? 0. : aB.w < 3.5 ? 0.5 : 1.;
-  float taper = t < 0.1 ? 1. : t < 0.9 ? 0.72 : 0.;
-  vec2 off = (dir * lean + wind) * t * t;                            // bend grows with height squared
-  float ty = bh * (t < 0.1 ? 0. : t < 0.9 ? 0.55 : 0.96);
-  float sd = (mod(aB.w, 2.) < 0.5 ? -1. : 1.) * bw * taper * (aB.w > 3.5 ? 0. : 1.);
-  vec3 pw = root + vec3(off.x + side.x * sd, ty, off.y + side.y * sd);
-  vec3 rel = pw - vec3(uEye.x, 0., uEye.z); rel.y = pw.y - uEye.y;
-  vPosRel = rel;
-  vT = t;
-  vN = normalize(mix(vec3(0., 1., 0.), normalize(vec3(dir.x, 0.35, dir.y)), 0.5));
-  // colour: dark root to bright tip, per-tuft hue; follows the ground's dry patches
-  float dry = max(smoothstep(.55, .8, vn2(pos * 0.9 + 3.)), uGR.z);
-  vec3 green = mix(vec3(0.045, 0.095, 0.026), vec3(0.075, 0.15, 0.04), h4);
-  vec3 tipG = mix(vec3(0.13, 0.28, 0.06), vec3(0.19, 0.35, 0.07), h1);
-  vec3 tipD = vec3(0.34, 0.30, 0.10);
-  vec3 tip = mix(tipG, tipD, clamp(dry * (0.35 + 0.65 * h2) + smoothstep(0.7, 1., hgt * 3.2) * 0.25, 0., 0.9));
-  if (mkind > 0.5) {                                                    // crops: green stalks, golden when ripe
-    vec3 cg = mix(vec3(0.05, 0.13, 0.03), vec3(0.16, 0.3, 0.06), t), cr = mix(vec3(0.17, 0.12, 0.04), vec3(0.42, 0.33, 0.1), t);
-    vCol = mix(cg, cr, mkind > 1.5 ? 1. : smoothstep(0.7, 1., uGR.w) * 0.5) * (0.85 + 0.3 * bs);
-  } else
-  vCol = mix(green, tip, smoothstep(0.0, 1.0, t)) * (0.85 + 0.3 * bs);
-  vShadow = uLightVP * vec4(rel + vec3(0., 0.03, 0.), 1.);
-  gl_Position = uVP * vec4(rel, 1.);
-}`;
-export const FS_GRASS = /* glsl */ `#version 300 es
-precision highp float;
-precision highp sampler2DShadow;
-in vec3 vCol; in vec3 vPosRel; in vec3 vN; in vec4 vShadow; in float vT;
-out vec4 outCol;
-uniform sampler2DShadow uShadowMap;
-uniform float uShadowOn;
-${COMMON_ENV}
-void main(){
-  vec3 Vv = normalize(-vPosRel);
-  float dist = length(vPosRel);
-  vec3 N = normalize(vN);
-  float sh = 1.;
-  if (uShadowOn > 0.5) {
-    vec3 p = vShadow.xyz / vShadow.w * 0.5 + 0.5;
-    if (p.z < 1. && p.x > 0. && p.x < 1. && p.y > 0. && p.y < 1.) {
-      vec2 e = min(p.xy, 1. - p.xy);
-      sh = mix(1., texture(uShadowMap, vec3(p.xy, p.z - 0.0004)), smoothstep(0., 0.08, min(e.x, e.y)));
-    }
-  }
-  float ndl = max(dot(N, uSunDir), 0.);
-  float ao = 0.42 + 0.58 * vT;                                    // the base of the tuft is shaded by its own blades
-  vec3 amb = mix(uGroundCol * 0.9, mix(uSkyHor, uSkyTop, 0.5), clamp(N.y * .5 + .5, 0., 1.)) * uSkyI * ao;
-  float back = pow(max(dot(-Vv, uSunDir), 0.), 2.5) * vT * 0.55;    // sun shining through thin blades toward the eye
-  vec3 col = vCol * (uSunCol * (ndl * 0.8 + 0.2) * sh / 3.14159 * 3.0 + amb * 0.95) + vCol * vec3(0.8, 0.78, 0.2) * uSunCol * back * sh * 0.5;
-  col = fogApply(col, dist, -Vv);
-  outCol = vec4(finish(col), 1.);
-}`;
+// (grass: no grass here. The engine's own instanced grass was removed with its soil in pkg27; the vegetation module brings its own: docs/PLUGIN_SLOTS.md)
 
 // ---------- resolve pass: the scene is rendered into an offscreen texture at the governor's resolution, then drawn to the screen here.
 // FXAA (edge-only: flat areas and textures are left alone) + a light sharpen that wins back the crispness lost in upscaling. uReg = used part of the texture (w/alloc), uPx = 1 texel.

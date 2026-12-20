@@ -2,6 +2,11 @@
 
 For whoever writes the soil module. The host game (Crash Yard, hand-written WebGL2, runs on a Samsung Tab S10 FE+ browser, 30 fps target) will plug the module in without redesigning it. Deliver the module's own logic as plain JS (ES module, no libraries) plus a small demo page, and keep the points below true so the plug-in is a thin adapter, not a rewrite.
 
+## Update pkg27: what the host looks like now (read this first)
+- The engine has NO soil physics and NO grass of its own any more, and Gemini's 12 Bihar soils are gone (the textures, strata and physics numbers). The host side is `src/engines/land/ground.js` (`Ground`): it hands every hook of the contract below to your module once it is installed (`src/modules/soil.js`), and answers "nothing special / plain firm ground" without it.
+- The soils that lie on the MAP (the upgraded Bihar soils + the two mountain soils: colours, moisture, textures) are a separate door, the **soil set** (`src/modules/soilset.js`, contract at the top of `src/engines/bharat/soilset.js`). Your depth module can read them through `host.win` (soil ids per ground cell) and `host.soilSet.info(id)` (key, name, phys, layers, depth); the ids are indexes into the installed set (id = index + 1, 0 = region ground).
+- Plug-in procedure and what is checked: `docs/PLUGIN_SLOTS.md`.
+
 ## Coordinates and units
 - Metres. x = east, z = south, y = up. The module knows nothing about latitude/longitude; the host converts.
 - The host owns the natural terrain (real elevation). The module works on top of it as DEPTH below the surface.

@@ -112,9 +112,16 @@ export class TreeField {
     this.cand = []; this.near = []; this.active = []; this.stamp = 0; this.leafT = 0; this.t = 0; this.camX = 0; this.camZ = 0;
   }
   attach(world, fx, sfx) { this.world = world; this.fx = fx; this.sfx = sfx; }
+  // OFF: the old procedural trees of the hand-built city are switched off while a vegetation module is installed (two tree codes never grow in one place). Off = not drawn, no trunk bodies, no falling leaves.
+  get off() { return !!this._off; }
+  set off(v) {
+    v = !!v; if (v === !!this._off) return; this._off = v;
+    if (v && this.world && this.active && this.active.length) { const rem = []; for (const tr of this.active) if (tr.body) { rem.push(tr.body); tr.body = null; tr.idle = 0; } this.active = []; if (rem.length) this.world.removeMany(rem); }
+  }
 
   // ---------------------------------------------------------------- drawing
   draw(cam) {
+    if (this._off) return;
     const r = this.r, cx = cam[0], cz = cam[2];
     this.camX = cx; this.camZ = cz;
     const cand = this.cand; cand.length = 0;
@@ -155,7 +162,7 @@ export class TreeField {
 
   // ---------------------------------------------------------------- physics bubble: one trunk body per tree, only while something can reach it
   watch(pts) {
-    if (!this.world) return;
+    if (!this.world || this._off) return;
     const st = ++this.stamp, add = [];
     for (const q of pts) {
       const lim = q.r + PON, minx = Math.min(q.x, q.x2) - lim, maxx = Math.max(q.x, q.x2) + lim, minz = Math.min(q.z, q.z2) - lim, maxz = Math.max(q.z, q.z2) + lim;
@@ -199,6 +206,7 @@ export class TreeField {
     if (!this.fx) return;
     this.t += dt;
     this._nuts(dt);
+    if (this._off) return;
     this.leafT -= dt;
     if (this.leafT > 0 || !this.near.length) return;
     this.leafT = 0.11 + Math.random() * 0.16;
@@ -249,16 +257,12 @@ export class TreeField {
       }
     }
   }
-  // a fallen piece of fruit touched something. Cars take the dent through Car.impact; here: the ground. A 2 kg coconut from palm height leaves a crater in soft soil.
+  // a fallen piece of fruit touched something. Cars take the dent through Car.impact; the ground only hears a thud (the dent in the ground itself belongs to the soil module: world.soil.dent).
   nutHit(b, e, other) {
     if (other !== this.world.ground || e.speed < 3 || this.t - (b.dentT || -9) < 0.2) return;
     b.dentT = this.t;
     const F = FRUIT[b.nut], k = Math.min(1, e.speed * Math.sqrt(F.mass) / 18), x = e.p[0], z = e.p[2], so = this.world.soil;
-    if (so && so.soft(x, z)) {
-      so.dent(x, z, 0.08 + 0.08 * k, 0.012 + 0.06 * k);
-      for (let i = 0, n = 3 + ((k * 6) | 0); i < n; i++) { const c = 0.5 + Math.random() * 0.7; this.fx.clod([x, 0.04, z], [(Math.random() - 0.5) * 2.4, 0.8 + Math.random() * 2.6 * k, (Math.random() - 0.5) * 2.4], [0.16 * c, 0.09 * c, 0.045 * c]); }
-      this.fx.smoke([x, 0.08, z], [(Math.random() - 0.5) * 0.5, 0.5, (Math.random() - 0.5) * 0.5], 0.3 + 0.3 * k, 1.1, [0.5, 0.4, 0.3], 0.08);
-    }
+    if (so && so.soft(x, z)) so.dent(x, z, 0.08 + 0.08 * k, 0.012 + 0.06 * k);
     if (this.sfx && this.sfx.thud) this.sfx.thud(e.p, Math.min(1, 0.25 + k * 0.6));
   }
   // a car (or anything heavy) hit the trunk: the crown shakes, leaves rain down, bark flies, the trunk thuds

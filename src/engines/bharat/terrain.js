@@ -7,7 +7,7 @@
 import { toTile, fromTile } from './geo.js';
 import { Regions } from './regions.js';
 import { Rivers } from './rivers.js';
-import { SN, mixSoils, topTwo, SI } from './soilmap.js';
+import { SN, mixSoils, topTwo, stonesOf } from './soilset.js';
 
 const TS = 256;
 const hash2 = (i, j) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -78,7 +78,8 @@ export class Terrain {
     let y = e - this.E0;
     if (this.detailOn) {
       const rel = this._rel(gx, gy), amp = Math.min(3, 0.03 + 0.04 * rel);
-      y += amp * (0.55 * vnoise(gx * 0.9, gy * 0.9) + 0.3 * vnoise(gx * 2.3 + 17.1, gy * 2.3 + 5.7) + 0.15 * vnoise(gx * 6.1 + 3.3, gy * 6.1 + 9.1));
+      // the finest octave (about 6 m) goes out on rough ground: a 4 m ground mesh cannot show it, and the car would then drive on bumps that the eye does not see
+      y += amp * (0.55 * vnoise(gx * 0.9, gy * 0.9) + 0.3 * vnoise(gx * 2.3 + 17.1, gy * 2.3 + 5.7) + 0.15 * (1 - sstep(15, 90, rel)) * vnoise(gx * 6.1 + 3.3, gy * 6.1 + 9.1));
       if (e > 800) y += this._crag(gx, gy, e, rel);
     }
     if (this.carve) y += this.carve(x, z, y);
@@ -98,10 +99,14 @@ export class Terrain {
     const a = sstep(800, 2600, e) * (0.3 + 0.7 * sstep(30, 300, rel));
     if (a < 0.02) return 0;
     const m = 0.5 + 0.5 * vnoise(gx * 0.045 + 31.7, gy * 0.045 + 12.3), k = a * (0.35 + 0.65 * m);       // m: where the rock is wild
-    const rg = (f, o) => { const n = 1 - Math.abs(vnoise(gx * f + o, gy * f + o * 0.7)); return n * n; };
-    let y = k * (46 * (rg(0.11, 5.3) - 0.5) + 22 * (rg(0.27, 17.9) - 0.5) + 10 * (rg(0.66, 3.1) - 0.5));
+    // ridged noise with the crease rounded over a few metres: a sharp crease is finer than the 4 m ground mesh, and the car's physics and the drawn ground would part there.
+    // The finer the rib, the rounder its crest (eps); the big ribs keep a sharp crest, the mesh can show those.
+    const rg = (f, o, eps) => { const a = Math.abs(vnoise(gx * f + o, gy * f + o * 0.7)), s0 = Math.sqrt(eps), n = 1 - (Math.sqrt(a * a + eps) - s0) / (Math.sqrt(1 + eps) - s0); return n * n; };
+    let y = k * (46 * (rg(0.11, 5.3, 0.02) - 0.5) + 22 * (rg(0.27, 17.9, 0.06) - 0.5) + 10 * (rg(0.66, 3.1, 0.2) - 0.5));
     const st = 26 + 24 * vnoise(gx * 0.021 + 3.3, gy * 0.021 + 8.1), t = (e + y) / st + 0.9 * vnoise(gx * 0.03 + 7.1, gy * 0.03 + 2.9), fr = t - Math.floor(t);
-    y += 0.5 * k * sstep(0.35, 0.85, m) * (sstep(0.25, 0.75, fr) - fr) * st;                                    // pull the height onto ledges
+    // ledges flatten out on steep faces: there the ledge period (st / slope) would be shorter than the 4 m ground mesh can follow (the car would drive on steps that are not drawn)
+    const lf = 1 / (1 + (rel / 110) * (rel / 110));                                                           // (relief stands for steepness here: the real slope costs four more DEM lookups per call)
+    y += 0.5 * k * sstep(0.35, 0.85, m) * (sstep(0.25, 0.75, fr) - fr) * st * lf;              // pull the height onto ledges
     return y;
   }
   // 1 on a platform, falling to 0 over its blend ring
@@ -174,8 +179,8 @@ export class Terrain {
   // the bare soil colour (linear) at a point, whatever grows on it: clods and dust thrown by a wheel take it
   soilColourAt(x, z) { const o = this._sc || (this._sc = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); this.groundAt(x, z, this.elev(x, z), this.slopeNy(x, z), this.baseClimate(x, z), o, 0.5); return this.reg.lastSoil; }
   // out: [r, g, b, moisture, cover, hard, soil id 1, soil id 2, share of id 2, pebble amount]. e: real elevation (m).
-  //   The ground is Gemini's soils wherever he has one (Bihar plain, the river beds): colour and moisture are the weights' own (dry khadar is pale and dry, paddy mud dark and soaked), the ids (res <= 1, i.e. the
-  //   terrain window) tell the shader which two textures to draw. Anywhere else (other states, rock, snow, the platform) the older region ground stays.
+  //   The ground is the installed soil set's soils wherever the map places one (Bihar plain, the river beds): colour and moisture are the weights' own (dry khadar is pale and dry, paddy mud dark and soaked), the
+  //   ids (res <= 1, i.e. the terrain window) tell the shader which two textures to draw. Without a set the soils are flat stand-in colours (soilset.js). Anywhere else (other states, rock, snow, the platform) the region ground stays.
   groundAt(x, z, e, ny, cl, out, res = 0.5) {
     const gx = this.gx0 + x / this.sx, gy = this.gy0 + z / this.sz, reg = this.reg, W = reg.sw, rv = this.rivers;
     reg.at(cl.a0, cl.lat, e, ny, gx, gy, out, res, rv.khadar(x, z));
@@ -194,7 +199,7 @@ export class Terrain {
     }
     if (res <= 1) {
       topTwo(W, tw, out, 6);
-      out[9] = Math.min(1, W[SI.pebble_bed] * 0.9 + W[SI.river_bank] * 0.12 + W[SI.bhangar] * 0.03);   // loose stones lying on top (the shader scatters them), more on a pebble bed
+      out[9] = stonesOf(W);   // loose stones lying on top (the shader scatters them): the soil set says how much each soil has
     } else { out[6] = out[7] = out[8] = out[9] = 0; }
     if (this.road && this.road.on && this.road.paved(x, z)) {   // the paved highway: hard asphalt (code 253 in the soil window)
       out[0] = 0.05; out[1] = 0.05; out[2] = 0.055; out[3] = 0.1; out[4] = 0; out[5] = 3; out[6] = out[7] = out[8] = out[9] = 0;

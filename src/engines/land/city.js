@@ -4,7 +4,7 @@ import { ROADS, GROUND, CROPS, TREES, TREE_SETS, PARKING, LAYERS, ROAD_LAYERS, A
 import { RECIPES } from '../../data/recipes.js';
 import { Builder, M } from '../cars/carmodel.js';
 import { rbox, cylinder } from '../../core/geo.js';
-import { SoilField } from './soil.js';
+import { Ground } from './ground.js';
 import { TreeField } from './treefield.js';
 import { mulberry32, m4, segHitsRect } from '../../core/math.js';
 import { GeoBuf, T, hexRGB } from '../buildings/render.js';
@@ -374,7 +374,7 @@ export function buildLand(r, plan) {
     if (tr.set === 'forest' || tr.set === 'farm') continue;
     spots.push({ x: tr.x, z: tr.z, r0: tr.name === 'shrub' ? Math.max(0.35, tr.cr * 0.7) : Math.min(1.7, 0.5 + tr.trunkR * 3.2) });
   }
-  const soil = new SoilField({ r, trees: spots, isHard });
+  const soil = new Ground({ r, trees: spots, isHard });   // the door for the soil module (no soil physics of its own)
   return { meshes, furMeshes, treeField, soil, holes, roadHole };
 }
 

@@ -7,7 +7,7 @@
 //   W and D are estimates from the river type (not survey data): the numbers are in bihardata.js and shown in the Bharat panel next to each river.
 import { toTile, fromTile } from './geo.js';
 import { vnoise } from './regions.js';
-import { SI, SN } from './soilmap.js';
+import { SI, SN, SMAX, DUMP } from './soilset.js';
 import { RIVER_TABLE, BAKED, BIHAR_BBOX, BIHAR_OUTLINE, REACHES } from './bihardata.js';
 
 const Z = 12, MPP = 34.3, CS = 512, LIM = 22000, KC = 256;       // zoom of the pixel grid, ground metres per pixel (Bihar), grid cell (m), only rivers within 22 km of the frame origin are used
@@ -399,26 +399,27 @@ export class Rivers {
     this.tone = 0.92 + 0.1 * vnoise(X * 0.6 + 3, Zc * 0.6 - 4) + 0.06 * vnoise(X * 0.07, Zc * 0.07);
     const kIn = c.k, strip = (c.belt - c.k > 0 ? c.belt - c.k : 0) * (0.3 + 0.55 * (1 - s * 0.5)) * clamp(c.W / 300, 0.35, 1);
     const cr = Math.min(1, kIn + strip); if (cr < 0.004) return 0;
-    const wr = this._wr || (this._wr = new Float32Array(SN)); wr.fill(0);
+    const wr = this._wr || (this._wr = new Float32Array(SMAX + 1)); wr.fill(0);
+    const iRB = SI.river_bank ?? DUMP, iDS = SI.dry_sand ?? DUMP, iPB = SI.pebble_bed ?? DUMP, iFM = SI.flood_mud ?? DUMP, iDM = SI.damp_sand ?? DUMP, iWM = SI.waterline_mud ?? DUMP, iKH = SI.khadar ?? DUMP;   // a name the installed soil set lacks = the dump slot
     let raw = 0;
     if (kIn > 0.004) {
       const rel = c.D > 0 ? Math.max(0, c.depth) / (c.D * WL) : 0;                                        // 1 = the dry-season water surface; below 1 the bed is dry, above 1 it is under water
       const face = clamp(4 * c.bk * (1 - c.bk) * 1.35, 0, 1), bed = 1 - face;
       const wSub = sstep(0.95, 1.3, rel), wDamp = sstep(0.5, 0.85, rel) * (1 - wSub), wDry = 1 - sstep(0.5, 0.85, rel);
       const gp = 0.5 + 0.5 * vnoise(X * 0.045 + 5, Zc * 0.045 - 1), G = clamp((HIMAL[rv.id] ? 0.75 : rv.id === 'son' ? 0.45 : 0.22) + 0.35 * (vnoise(X * 0.004, Zc * 0.004) - 0.1), 0, 1) * sstep(0.42, 0.68, gp);
-      wr[SI.river_bank] += kIn * face;
-      wr[SI.dry_sand] += kIn * bed * wDry * s * (1 - 0.6 * G);
-      wr[SI.pebble_bed] += kIn * bed * (wDry * s * 0.6 * G + wDamp * s * G * 0.8 + wSub * s * G);
-      wr[SI.flood_mud] += kIn * bed * wDry * (1 - s);
-      wr[SI.damp_sand] += kIn * bed * (wDamp * s * (1 - 0.8 * G) + wSub * s * (1 - G) * 0.6);
-      wr[SI.waterline_mud] += kIn * bed * (wDamp * (1 - s) + wSub * (1 - s) + wSub * s * (1 - G) * 0.4);
+      wr[iRB] += kIn * face;
+      wr[iDS] += kIn * bed * wDry * s * (1 - 0.6 * G);
+      wr[iPB] += kIn * bed * (wDry * s * 0.6 * G + wDamp * s * G * 0.8 + wSub * s * G);
+      wr[iFM] += kIn * bed * wDry * (1 - s);
+      wr[iDM] += kIn * bed * (wDamp * s * (1 - 0.8 * G) + wSub * s * (1 - G) * 0.6);
+      wr[iWM] += kIn * bed * (wDamp * (1 - s) + wSub * (1 - s) + wSub * s * (1 - G) * 0.4);
     }
-    if (strip > 0.004) { wr[SI.flood_mud] += strip * 0.8; wr[SI.khadar] += strip * 0.2; }
+    if (strip > 0.004) { wr[iFM] += strip * 0.8; wr[iKH] += strip * 0.2; }
+    if (kIn > 0.3) { out[4] = 0; out[5] = 0; }                                                          // the bed is bare, never grass or crop, never rock (also when the installed soil set has none of the river soils)
     for (let i = 0; i < SN; i++) raw += wr[i];
-    if (raw < 1e-5) return 0;
+    if (raw < 1e-5) return kIn > 0.3 ? cr : 0;
     const k = cr / raw;
     for (let i = 0; i < SN; i++) W[i] = W[i] * (1 - cr) + wr[i] * k;
-    if (kIn > 0.3) { out[4] = 0; out[5] = 0; }                                                          // the bed is bare, never grass or crop, never rock
     return cr;
   }
   // what a point is in terms of rivers (HUD): { name, hi, depth, dist, inChannel, W, D } or null

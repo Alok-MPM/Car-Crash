@@ -14,6 +14,7 @@ import { SHAPES } from './engines/cars/shapes.js';
 import { m4, clamp, lerp, smoothstep } from './core/math.js';
 import { Bharat, HOME } from './engines/bharat/bharat.js';
 import { initBharatUI } from './ui/bharatui.js';
+import { installModules } from './modules/index.js';
 import { initRecorder } from './ui/recorder.js';
 import { createDirector } from './core/director.js';
 import { createFilm } from './core/film.js';
@@ -922,7 +923,7 @@ function stepPhysics(real) {
   if (acc > H * 4) acc = 0;
 }
 const awakeCount = () => { let n = 0; for (const b of world.dyn) if (!b.sleeping) n++; return n; };
-let gLow = 0, gHigh = 0, lodHold = 0;
+let lodHold = 0;
 function frame(t) {
   requestAnimationFrame(frame);
   const _f0 = performance.now();
@@ -964,14 +965,6 @@ function frame(t) {
       } else dyn.low = 0;
     }
   }
-  // grass density: its own small governor (never thins grass for one slow frame; steps down when the average stays under ~24 fps, creeps back up when there is room)
-  if (!warm && !perfLab.active && dt <= 0.09 && scene.land && scene.land.soil) {
-    const gg = Math.min(goal, 30), so = scene.land.soil, gmax = [0.55, 0.8, 1][S.quality];
-    if (fpsNow < gg * 0.8) { gLow += dt; gHigh = 0; } else if (fpsNow > gg * 0.95) { gHigh += dt; gLow = 0; } else { gLow = gHigh = 0; }
-    if (gLow > 1.5) { gLow = 0; so.grassK = Math.max(0.15, so.grassK - 0.15); }
-    if (gHigh > 5) { gHigh = 0; so.grassK = Math.min(gmax, so.grassK + 0.05); }
-    if (so.grassK > gmax) so.grassK = gmax;
-  }
   soundBudget = 5;
   scrape = 0;
   readInput(dt);
@@ -988,7 +981,7 @@ function frame(t) {
   const _t1 = performance.now();
   const sdt = dt * timeScale;
   scene.update(sdt);
-  if (scene.land && scene.land.soil) scene.land.soil.grow(sdt);
+  if (scene.land && scene.land.soil) scene.land.soil.update(sdt, player.body.pos ? { x: player.body.pos[0], y: player.body.pos[1], z: player.body.pos[2] } : null);   // the soil module's own clock (none installed: nothing)
   updateLiftCard(person.active ? scene.structures.liftUI(person) : null);
   const _t2 = performance.now();
   for (const c of cars) c.update(sdt);
@@ -1005,7 +998,7 @@ function frame(t) {
       if (w.detached || !w.grounded) { fx.skid(c.id + i + (c === player ? 'p' : c.body.id), [0, 0, 0], [0, 0, 1], 0.2, 0); return; }
       const s = Math.max(w.slipLong * 0.8, Math.abs(w.slipLat) * 2.3) * (w.Fn > 300 ? 1 : 0);
       const key = (c === player ? 'p' : c.body.id) + i;
-      // soft ground (lawn, field, soil): no rubber smoke and no black skid ribbons. The soil field prints the tread, tears grass, digs and throws clods instead.
+      // ground that belongs to the soil module (soft): the module prints the tread, digs and throws; the engine makes no rubber smoke / skid ribbons there. Without a module w.soft is never true.
       if (w.soft && scene.land) { fx.skid(key, w.contact, [0, 0, 1], 0.2, 0); scene.land.soil.wheel(w, v.body, sdt, c === player); return; }
       const a = clamp((s - 0.55) / 0.5, 0, 1);
       if (a > 0.02) {
@@ -1073,11 +1066,6 @@ function frame(t) {
   person.draw();
   for (const d of deb) drawDebris(ctx, d);
   fx.collect(r);
-  { // cars close to the eye press the grass flat under their bodies
-    const gc = [];
-    for (const c of cars) { const b = c.body, d = Math.hypot(b.pos[0] - camPos[0], b.pos[2] - camPos[2]); if (d < 40 && c.spec && c.spec.geo) { const f = Math.hypot(-b.R[6], -b.R[8]) || 1; gc.push([d, b.pos[0], b.pos[2], -b.R[6] / f, -b.R[8] / f, c.spec.geo.L * 0.5, c.spec.geo.W * 0.5]); } }
-    gc.sort((a, b2) => a[0] - b2[0]); r.grassCars = gc.slice(0, 6).map((g) => g.slice(1));
-  }
   // lights
   if (S.tod === 'night' || S.tod === 'overcast' && false) {
     const b = player.body, f = [-b.R[6], -b.R[7], -b.R[8]];
@@ -1136,9 +1124,12 @@ async function boot() {
       place: (x, y, z, yaw) => { if (person.active) backToCar(); player.vehicle.reset([x, y, z], yaw); camYaw = yaw; tvPos = null; },
       busy: (text) => { const L = $('loading'); if (text) { L.style.display = 'flex'; const d = L.lastElementChild; if (d) d.textContent = text; } else L.style.display = 'none'; },
       toast: (a, b) => toast(a, b),
+      // the old procedural trees of the hand-built city: off while a vegetation module is installed (modules/vegetation.js), on again when it is removed
+      legacyTrees: (on) => { if (scene.land && scene.land.treeField) scene.land.treeField.off = !on; },
     },
   });
   await bharat.init(9000);
+  installModules(bharat, (a, b) => toast(a, b));      // the plug-in slots (src/modules/): what is in them is checked and installed here; empty slots change nothing
   bhUI = initBharatUI({ bharat, getPlayer: () => player, getView: () => { if (!player) return null; if (person.active && person.body) { const y = person.yaw; return { pos: person.body.pos, hdg: Math.atan2(Math.sin(y), -Math.cos(y)) }; } const R = player.body.R; return { pos: player.body.pos, hdg: Math.atan2(-R[6], R[8]) }; }, toast, $, inMenu: () => menuOpen });
   $('loading').style.display = 'none';
   requestAnimationFrame((t) => { last = t / 1000; frame(t); });

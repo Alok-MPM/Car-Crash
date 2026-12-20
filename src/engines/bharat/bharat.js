@@ -8,6 +8,8 @@ import { Dem } from './dem.js';
 import { Terrain } from './terrain.js';
 import { TerrainWindow } from './terrainwin.js';
 import { SoilLib } from './soilgpu.js';
+import * as soilset from './soilset.js';
+import { Vegetation } from './vegetation.js';
 import { Frame, toTile, geoDist } from './geo.js';
 import { BIHAR_BBOX } from './bihardata.js';
 import { inBihar } from './rivers.js';
@@ -31,7 +33,7 @@ export class Bharat {
     this.dem = new Dem({ zoom: 12 });
     this.T = new Terrain(this.dem, r);
     this.tw = new TerrainWindow(r.gl);
-    this.soilLib = new SoilLib(r.gl, r.aniso); r.soilLib = this.soilLib; this.soilLib.start();      // Gemini's twelve soils: baked in a worker, uploaded one by one, used by the ground the moment they are here
+    this.soilLib = null; r.soilLib = null; this.soilReport = soilset.useStandIn();      // no soil textures until a soil set is installed (installSoilSet); the map only has flat stand-in colours
     this.on = false; this.atHome = true; this.off = [0, 0]; this.parked = [];
     this.homeFrame = null; this.status = 'starting';
     this.odo = 0; this._last = null; this.region = [1, 1, 0, 1]; this.surface = ''; this._surfT = 0; this.rebases = 0;
@@ -42,6 +44,8 @@ export class Bharat {
     // the test highway Patna - Muzaffarpur (alignment + profile + bridges): the terrain asks it for the road's ground height (Terrain.h)
     this.hw = new Highway({ T: this.T, r, world });
     this.boulders = new Boulders({ T: this.T, r, world });          // big rocks on the mountains and in the mountain river beds (placeholder shapes, rules in boulders.js)
+    this.veg = new Vegetation({ r, world, fx, T: this.T, tw: this.tw, hw: this.hw, boulders: this.boulders, getRegion: () => this.region, legacyTrees: (on) => { if (this.api.legacyTrees) this.api.legacyTrees(on); } });   // the door for trees / grass / weeds / plants
+    this.moduleReport = [];
     this.T.road = this.hw;
     this.hw.onReady = () => { if (this.on) this._roadChanged(); };
   }
@@ -56,6 +60,22 @@ export class Bharat {
     T.invalidate(); this.tw.reset(); this.tw.update(T, p[0], p[2], 1e9); T.update(p[0], p[2], 400);
     // the real river routes changed the ground under the car: if it now sits inside the ground, lift the BODY (never the render world: that moves the picture away from the physics)
     const gy = T.h(p[0], p[2]); if (p[1] < gy + 0.3) this.api.lift(gy + 0.6 - p[1]);
+  }
+  // ---------------------------------------------------------------- the doors (see docs/PLUGIN_SLOTS.md; src/modules/ installs through them at start)
+  // the soil set: the soils that lie on the map (colours, moisture, textures). null = back to the flat stand-in colours. Returns the report.
+  installSoilSet(set) {
+    const rep = soilset.installSoilSet(set);
+    if (this.soilLib) { this.soilLib.dispose(); this.soilLib = null; this.r.soilLib = null; }
+    if (set && rep.textures) { try { this.soilLib = new SoilLib(this.r.gl, this.r.aniso, set); this.r.soilLib = this.soilLib; this.soilLib.start(); } catch (e) { console.error('[soil set] textures could not start', e); rep.textureError = e.message; } }
+    this.soilReport = rep; this._groundChanged();
+    return rep;
+  }
+  // the two mountain soils: a function that writes soil weights (regions.js says how). null removes it.
+  setMountainSoil(fn) { this.T.reg.setMountainSoil(fn); this._groundChanged(); }
+  // everything about the ground colours / soil ids changed: the chunks and the ground window are made again
+  _groundChanged() {
+    if (!this.on) return;
+    const p = this.api.pos(); this.T.invalidate(); this.tw.reset(); this.tw.update(this.T, p[0], p[2], 1e9); this.T.update(p[0], p[2], 400);
   }
   get Z() { return this.dem.zoom; }
   _pix(lat, lon) { const t = toTile(lat, lon, this.Z); return [t[0] * 256, t[1] * 256]; }
@@ -128,7 +148,7 @@ export class Bharat {
     T.stamps = toHome ? [STAMP] : [];
     T.rebase(frame, sx, sz, dyB, { dropRects: rects });
     this.tw.rebase(sx, sz, dyB);
-    this.soil.rebase(sx, sz);
+    this.soil.rebase(sx, sz); this.veg.rebase(sx, sz);
     if (toggled) { this.tw.reset(); this.tw.update(T, hint[0] - sx, hint[2] - sz, 1e9); }
     if (!was && toHome) this._unpark();
     this.api.shift(sx, dyB, sz);
@@ -145,6 +165,7 @@ export class Bharat {
     T.update(cam[0], cam[2], 4);
     this.hw.update(dt, cam, pl);
     this.boulders.update(dt, pl);
+    this.veg.update(dt, pl);
     this.tw.update(T, cam[0], cam[2], 900);
     // odometer (true metres driven, whatever the re-centring did)
     if (this._last) { const d = Math.hypot(pl[0] - this._last[0], pl[2] - this._last[2]); if (d < 60) this.odo += d; }
@@ -164,7 +185,7 @@ export class Bharat {
     }
     this.soil.region = this.region;
   }
-  draw() { if (this.on) { this.T.draw(); this.hw.draw(); this.boulders.draw(); } }
+  draw() { if (this.on) { this.T.draw(); this.hw.draw(); this.boulders.draw(); this.veg.draw(); } }
   groundReady(x, z) { return !this.on || this.T.hasChunkAt(x, z); }
   // geographic facts about a point of the frame (HUD)
   geo(x, y, z) {
@@ -208,11 +229,11 @@ export class Bharat {
     if (home) frame = this.homeFrame;
     else { const e = this.dem.elevGeo(lat, lon); frame = new Frame(lat, lon, Math.round(e)); }
     T.stamps = home ? [STAMP] : [];
-    T.setFrame(frame); this.tw.reset(); this.soil.reset(); this.fx.ps.length = 0;
+    T.setFrame(frame); this.tw.reset(); this.soil.reset(); this.veg.reset(); this.fx.ps.length = 0;
     if (home && !this.atHome) this._unpark();
     this.atHome = home; this.off = home ? [0, 0] : null; this._last = null; this.odo = 0;
     const x = home ? 0 : 0, z = home ? 40 : 0, dk = this.hw.deckAt(x, z), gy = dk !== null ? dk : T.h(x, z);     // on a bridge: on the deck
-    this.api.place(x, gy, z, yaw);
+    this.api.place(x, gy, z, yaw); this.boulders.clear(x, z, 40);
     this.hw.streamNow([x, gy, z]);
     T.update(x, z, 900); this.tw.update(T, x, z, 1e9); this.soil.setLegacy(home);
     this.api.busy(null);
