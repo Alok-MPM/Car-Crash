@@ -453,7 +453,7 @@ export class Renderer {
     if (this.soil && this.soil.on) {
       gl.activeTexture(gl.TEXTURE0 + 2); gl.bindTexture(gl.TEXTURE_2D, this.soil.tex); gl.uniform4f(u.uSoilO, this.soil.ox, this.soil.oz, this.soil.size, 1);
       gl.activeTexture(gl.TEXTURE0 + 3); gl.bindTexture(gl.TEXTURE_2D, this.soil.meta);
-      const pc = this.soil.patch; gl.uniform4f(u.uTerrC, pc.cx, pc.cz, pc.half - 0.03, 1);
+      const pc = this.soil.patch; if (pc) gl.uniform4f(u.uTerrC, pc.cx, pc.cz, pc.half - 0.03, 1); else gl.uniform4f(u.uTerrC, 0, 0, 0, 0);
     } else { gl.uniform4f(u.uSoilO, 0, 0, 1, 0); gl.uniform4f(u.uTerrC, 0, 0, 0, 0); }
     // terrain window (real ground heights + ground colour round the camera): units 5, 6
     gl.uniform1i(u.uTH, 5); gl.uniform1i(u.uTG, 6);
@@ -465,14 +465,16 @@ export class Renderer {
     } else gl.uniform4f(u.uTO, 0, 0, 128, 0);
     // Gemini's soils: ids of the window (unit 7), the soil texture arrays (units 8, 9), mean colour / roughness per soil
     gl.uniform1f(u.uVegAvg, this.vegAvg || 0);
+    gl.uniform1i(u.uTF, 11);
     gl.uniform1i(u.uTI, 7); gl.uniform1i(u.uSoilA, 8); gl.uniform1i(u.uSoilB, 9); gl.uniform1i(u.uSoilC, 10);
     const sl = this.soilLib;
     if (sl && sl.ready > 0 && tw && tw.on) {
       gl.activeTexture(gl.TEXTURE0 + 7); gl.bindTexture(gl.TEXTURE_2D, tw.ti);
+      gl.activeTexture(gl.TEXTURE0 + 11); gl.bindTexture(gl.TEXTURE_2D, tw.tf); gl.uniform4f(u.uTFO, tw.fox, tw.foz, tw.fsize, tw.fon ? 1 : 0);
       gl.activeTexture(gl.TEXTURE0 + 8); gl.bindTexture(gl.TEXTURE_2D_ARRAY, sl.A);
       gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D_ARRAY, sl.B);
       gl.activeTexture(gl.TEXTURE0 + 10); gl.bindTexture(gl.TEXTURE_2D_ARRAY, sl.C);
-      gl.uniform4fv(u.uSoilM, sl.M); gl.uniform4fv(u.uSoilP, sl.P); gl.uniform1fv(u.uSoilK, sl.K); gl.uniform1f(u.uSoilTex, 1);
+      gl.uniform4fv(u.uSoilM, sl.M); gl.uniform4fv(u.uSoilP, sl.P); gl.uniform1fv(u.uSoilK, sl.K); gl.uniform1fv(u.uSoilS, sl.S); gl.uniform1f(u.uSoilTex, 1);
     } else gl.uniform1f(u.uSoilTex, 0);
     gl.activeTexture(gl.TEXTURE0);
 

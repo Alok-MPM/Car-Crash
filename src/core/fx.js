@@ -36,6 +36,10 @@ export class FX {
   spark(p, v) {
     this.add({ m: 2, p: [p[0], p[1], p[2]], v: [v[0], v[1], v[2]], s: 0.08 + Math.random() * 0.1, g: 0, life: 0.35 + Math.random() * 0.5, t: 0, c: [1.0, 0.7, 0.25], a: 1, drag: 0.4, up: -9.8, seed: Math.random(), rot: 0, rv: 0, bounce: 0.35 });
   }
+  // a lump of soil thrown by a spinning wheel or a blade: falls, bounces a little, lies a moment and is gone; cars and walls stop it
+  clod(p, v, c) {
+    this.add({ m: 3, p: [p[0], p[1], p[2]], v: [v[0], v[1], v[2]], s: 0.02 + Math.random() * 0.04, g: 0, life: 1.6 + Math.random() * 1.6, t: 0, c: [c[0], c[1], c[2]], a: 1, drag: 0.15, up: -9.8, seed: Math.random(), rot: Math.random() * 6, rv: (Math.random() - 0.5) * 12, bounce: 0.22, solid: true });
+  }
   chip(p, v, hex) {
     this.add({ m: 3, p: [p[0], p[1], p[2]], v: [v[0], v[1], v[2]], s: 0.025 + Math.random() * 0.05, g: 0, life: 6 + Math.random() * 6, t: 0, c: hexLin(hex || '#888888'), a: 1, drag: 0.05, up: -9.8, seed: Math.random(), rot: Math.random() * 6, rv: (Math.random() - 0.5) * 8, bounce: 0.3, solid: true });
   }

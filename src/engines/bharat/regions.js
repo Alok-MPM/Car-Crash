@@ -25,6 +25,12 @@ const HUMID = [[26.2, 92.4, 2.2, 3.6, 0.95], [22.8, 88.8, 1.6, 2.0, 0.75], [15.2
 // Bihar: black clay depressions (tal / chaur): [lat, lon, sigma lat, sigma lon, strength]
 const TAL = [[25.45, 85.95, 0.16, 0.5, 1.0], [25.6, 86.1, 0.12, 0.3, 0.9], [25.38, 85.3, 0.12, 0.3, 0.7], [26.0, 86.6, 0.3, 0.5, 0.45], [26.55, 85.55, 0.2, 0.3, 0.35]];
 
+// Dense jungle belts [lat, lon, sigma lat, sigma lon, strength]: Claude's own layout from the real forest tracts (a short, approximate version, not survey data): the Valmiki / West Champaran Terai, the Kaimur,
+// Gaya-Nawada-Jamui and Munger-Banka hill forests of Bihar, then Chota Nagpur, Simlipal, Bastar, Kanha, the Sundarbans, Corbett, the North East and the Ghats. Besides these, wet country (low aridity) grows
+// jungle on its hills and in large patches, and patches of jungle stand along the rivers. Jungle soil lies where this is high; the mountain soils (modules/mountainsoil.js) read it as c.forest.
+const FOREST = [[27.35, 84.05, 0.28, 0.34, 1.0], [26.5, 87.25, 0.14, 0.7, 0.45], [24.98, 83.75, 0.3, 0.45, 0.7], [24.75, 85.85, 0.3, 0.6, 0.7], [24.95, 86.5, 0.2, 0.3, 0.55], [22.6, 85.3, 0.8, 0.9, 0.9],
+  [21.8, 86.3, 0.4, 0.5, 0.85], [19.4, 81.8, 1.3, 1.3, 0.9], [22.4, 80.6, 0.8, 1.2, 0.8], [21.95, 89.0, 0.35, 0.6, 1.0], [29.5, 78.9, 0.35, 0.8, 0.85], [27.0, 94.0, 1.3, 2.0, 0.95], [25.6, 91.4, 0.5, 1.0, 0.9],
+  [15.2, 74.4, 4.5, 0.55, 0.95], [10.4, 76.6, 2.2, 0.6, 0.95], [12.0, 92.7, 3.0, 0.7, 0.9], [27.0, 88.5, 0.5, 0.6, 0.85], [31.0, 77.0, 0.8, 1.6, 0.55]];
 export const COVER = { BARE: 0, GRASS: 0.25, PLOUGHED: 0.5, CROP: 0.75, RIPE: 1 };
 
 // EdgeSoil's soil colours (linear): dry loam sRGB (158,123,86), garden soil (124,92,62), tilled soil (102,71,47), wet mud
@@ -34,7 +40,7 @@ const LATERITE = [0.30, 0.115, 0.055], TALC = [0.07, 0.06, 0.05], PALE = [0.30, 
 const LITTER = [0.07, 0.065, 0.04];
 
 export class Regions {
-  constructor() { this.season = 0; this._f = [0, 0, 0, 0]; this.sw = new Float32Array(SMAX + 1); this.tone = 1; this.nbv = 0; this.mountainSoil = null; this._mc = { put: (name, w) => { const i = SI[name]; if (i !== undefined) this.sw[i] = w; } }; }
+  constructor() { this.season = 0; this._f = [0, 0, 0, 0]; this.sw = new Float32Array(SMAX + 1); this.tone = 1; this.nbv = 0; this.mountainSoil = null; this._wm = 0; this._mm = 0; this._mc = { put: (name, w) => { const i = SI[name]; if (i !== undefined && w > 0) { this.sw[i] = w; this._wm += w; this._mm |= 1 << i; } } }; }
   // THE DOOR FOR THE MOUNTAIN SOILS (Alok's two): a function fn(c) called for every ground sample in the mountains (above 450 m, Bihar frame), AFTER the plain's soils have faded out and the rock /
   // snow shares are known, BEFORE the rock and snow take their share. c = { e (m above sea), lat, ny (1 = flat), steep (0..1), rockK, snow, alp (0..1 alpine), n1, n2 (noise -1..1), m (moisture),
   // gx, gy (global pixel), put(name, weight) }. It writes the weight of each of its soils with c.put('his_soil_key', w); the keys are those of the installed soil set (src/modules/soilset.js: the two
@@ -90,7 +96,13 @@ export class Regions {
       m = Math.min(0.9, m + 0.14 * tal);
     }
     // ---- what covers it
-    const cultivable = ny > 0.985 && e < 800 && A < 0.78 && tal < 0.55;       // flat low ground that is not desert or a clay pan: the farmland
+    // ---- jungle (0..1): the named belts, wet country's hills and patches, jungle patches beside the rivers; none above the tree line or in the desert
+    let forest = 0;
+    for (const c of FOREST) { if (Math.abs(lat - c[0]) > 3.2 * c[2] || Math.abs(lon - c[1]) > 3.2 * c[3]) continue; const w = c[4] * blob(lat, lon, c); if (w > forest) forest = w; }
+    { const hum = 1 - sstep(0.16, 0.42, A), gen = hum * sstep(0.1, 0.55, nM * 0.9 + nA * 0.5 + (1 - ny) * 9), rj = sstep(0.5, 0.78, kh) * sstep(0.04, 0.36, nA * 0.7 + nb * 0.4) * (1 - sstep(0.5, 0.8, A)) * sstep(0.08, 0.14, Math.hypot(lat - 25.65, lon - 85.17));   // patches of jungle along the rivers, none on the Patna - Hajipur - Sonpur home ground
+      forest = Math.max(forest * (0.7 + 0.5 * sstep(-0.5, 0.5, nM + 0.4 * nA)), gen, rj); }
+    forest = clamp(forest, 0, 1) * (1 - sstep(2900, 3700, e)) * (1 - sstep(0.6, 0.85, A));
+    const cultivable = ny > 0.985 && e < 800 && A < 0.78 && tal < 0.55 && forest < 0.35;       // flat low ground that is not desert, a clay pan or jungle: the farmland
     const f = (nf + 1) * 0.5;
     let cover = COVER.GRASS, g, fdv = null, cvv = -1, ampv = 0, bundv = 0;
     // grass: blades over the soil (drawn as geometry; the ground colour stays the soil). Aridity thins it and thorny scrub fades into bare ground.
@@ -114,7 +126,7 @@ export class Regions {
       c = mixc(c, avg, 0.3);                                                    // fields differ a little in tone, not like painted tiles
       g = amp < 1 ? mixc(avg, c, amp) : c; cover = amp > 0.35 ? cv : COVER.CROP; m = mm;
       fdv = fd; cvv = cv; ampv = amp; bundv = bund;   // far chunks: the average of a farmland is a crop (the shader mixes the green in with distance)
-    } else if (e > 180 && ny > 0.8 && A < 0.5) {
+    } else if ((e > 180 && ny > 0.8 && A < 0.5) || forest > 0.4) {
       cover = COVER.GRASS; g = mixc(g, mixc(LITTER, soil, 0.25), sstep(180, 520, e) * 0.7);          // forest floor: leaf litter (brown) over the soil
     }
     // forest belts and meadow with height (the trees themselves come with the forest layer)
@@ -140,6 +152,20 @@ export class Regions {
       }
       W[SI.khadar ?? DUMP] = wK * inB; W[SI.bhangar ?? DUMP] = wB * inB; W[SI.tal_clay ?? DUMP] = wT * inB; W[SI.ploughed ?? DUMP] = wP * inB; W[SI.paddy ?? DUMP] = wD * inB;   // a name the installed soil set does not have goes to the dump slot (ignored)
     }
+    if (inB < 0.99) {
+      // THE REST OF INDIA ("sab jagah"): there is no soil survey in here, so this is a simple stand-in rule with Alok's plain soils: river country is khadar, the desert is dry sand, farmland has ploughed
+      // and paddy fields, everything else is the old bhangar plain. Only 0.62 of the ground, so the region's own colour (red, black, pale) still shows through.
+      const out1 = (1 - inB) * 0.62, khW = sstep(0.4, 0.66, kh), dry = sstep(0.62, 0.8, A);
+      let wK = khW * (1 - dry), wS = dry, wB = (1 - khW) * (1 - dry), wP = 0, wD = 0;
+      if (cvv >= 0) {
+        const pad = clamp((m - 0.3) / 0.25, 0, 1) * 0.7 + 0.1, fE = sstep(0.04, 0.085, fdv[3]);
+        if (cvv === COVER.PLOUGHED) wP = fE * ampv + (1 - ampv) * 0.12;
+        else if (cvv === COVER.CROP && fdv[1] < pad) wD = fE * ampv + (1 - ampv) * 0.1;
+        const keep = 1 - wP - wD; wK *= keep; wS *= keep; wB *= keep;
+      }
+      const add = (k, w) => { const i = SI[k]; if (i !== undefined) W[i] += w * out1; };
+      add('khadar', wK); add('dry_sand', wS); add('bhangar', wB); add('ploughed', wP); add('paddy', wD);
+    }
     // bare rock / scree / snow. The designed Himalaya of the north (design.js, "sankshipt roop": a short range, so its snowline and rock line stand lower than the real ones) starts these 550 m lower;
     // the plain's soils end where the mountains begin (above about 450 m they fade out, the forest floor / meadow / scree / snow ground takes over)
     const dn = bihar && lat > 26.3 ? 550 : 0;
@@ -154,7 +180,12 @@ export class Regions {
     g = mixc(g, [0.78, 0.8, 0.83], snow);
     if (snow > 0.5) hard = 1;
     if (rockK > 0.4 || snow > 0.2) { cover = COVER.BARE; m = 0.4; }          // rock / scree / snow: not dry-cracked, not mud
-    if (this.mountainSoil && bihar && e > 450) { const c = this._mc; c.e = e; c.lat = lat; c.ny = ny; c.steep = steep; c.rockK = rockK; c.snow = snow; c.alp = alp; c.n1 = n1; c.n2 = n2; c.m = m; c.gx = gx; c.gy = gy; this.mountainSoil(c); }
+    if (this.mountainSoil && (e > 450 || ny < 0.985 || forest > 0.04)) {
+      // the soil set's mountain / forest soils (Jungle, Shivalik, Sukha Pahad): the function writes its weights with c.put; whatever it puts takes that share of the ground from the plain's soils
+      const c = this._mc; c.e = e; c.lat = lat; c.lon = lon; c.ny = ny; c.steep = steep; c.rockK = rockK; c.snow = snow; c.alp = alp; c.n1 = n1; c.n2 = n2; c.m = m; c.gx = gx; c.gy = gy; c.A = A; c.forest = forest; c.kh = kh; c.cult = cultivable ? 1 : 0;
+      this._wm = 0; this._mm = 0; this.mountainSoil(c);
+      if (this._wm > 0) { const k = 1 - Math.min(1, this._wm), mm = this._mm; for (let i = 0; i < SN; i++) if (!((mm >> i) & 1)) W[i] *= k; }
+    }
     { const sk = (1 - rockK) * (1 - Math.min(1, snow * 1.6)); if (sk < 1) for (let i = 0; i < SN; i++) W[i] *= sk; }   // rock and snow are not soil
     this.lastSoil = soil;                                                       // the bare soil colour here (clods thrown by a wheel are this colour, whatever grows on it)
     this.tone = tone; this.nbv = 0.05 * nb;

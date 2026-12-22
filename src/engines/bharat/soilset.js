@@ -76,7 +76,7 @@ export function installSoilSet(set) {
   const rep = { ok: true, standIn: false, soils: 0, placed: [], notPlaced: [], missing: [], textures: false, name: set.name || '' };
   for (const s of set.soils.slice(0, SMAX)) {
     const dry = (s.colour && s.colour.dry) || s.mean || [0.3, 0.25, 0.18], wet = (s.colour && s.colour.wet) || [dry[0] * 0.55, dry[1] * 0.55, dry[2] * 0.55], mean = s.mean || dry;
-    add(s.key, s.name || s.key, mean, dry, wet, s.moisture ?? 0.3, s.stones || 0, { key: s.key, name: s.name || s.key, phys: s.phys, layers: s.layers, depth: s.depth, rough: s.rough, standIn: false });
+    add(s.key, s.name || s.key, mean, dry, wet, s.moisture ?? 0.3, s.stones || 0, { key: s.key, name: s.name || s.key, phys: s.phys, layers: s.layers, depth: s.depth, rough: s.rough, tile: s.tile || 1, get extra() { return s.extra || null; }, standIn: false });
     (PLACEMENT.includes(s.key) ? rep.placed : rep.notPlaced).push(s.key);
     if (typeof s.bake === 'function' || s.textures) rep.textures = true;
   }

@@ -69,6 +69,7 @@ export class Ground {
   // ---- what the vehicle / fx / trees ask
   soft(x, z) { const m = this.mod; return !!m && (m.soft ? !!m.soft(x, z) : !!m.heightAt); }
   heightAt(x, z) { const m = this.mod; return m && m.heightAt ? m.heightAt(x, z) : 0; }
+  apply(w, x, z) { const m = this.mod; if (m && m.apply) m.apply(w, x, z); }
   wheel(w, body, dt, isPlayer) { const m = this.mod; if (m && m.wheel) m.wheel(w, body, dt, isPlayer); }
   dent(x, z, r, depth) { const m = this.mod; if (m && m.dent) m.dent(x, z, r, depth); }
   stateAt(x, z) { const m = this.mod; return m && m.stateAt ? m.stateAt(x, z) : [0, 0]; }

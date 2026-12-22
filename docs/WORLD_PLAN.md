@@ -92,3 +92,10 @@ Alok's 2026-12-17 / 12-19 notes: his soil (with depth and layers), 35 trees, gra
 - **Boulder collider = the drawn rock** (`boulders.js`): the physics is made FROM the rock's own mesh: stepped column boxes (grid 2 / 4 / 7 / 12 cells by size), each box from the highest underside to the middle of the top surface, one persistent body per rock (not rebuilt every 30 frames as before), rocks of 0.7 m and up within 80 m (<= 220 bodies, <= 2,400 boxes). Measured against the drawn mesh: boxes at most 1.7 % outside the mesh, median surface error about 0; a lone 8 m rock is within -0.55 .. +0.3 m (p10..p90). Honest limit: steps up to about 0.5 m on 8 m rocks, and 1.4-4.5 m only at the steep rims of the giants. A clear zone (`clear(x, z, r)`, 40 m) keeps the car from being put inside a rock when it is placed or teleported.
 - **Why the car looked like hovering beside the rocks**: the old collider box was about 0.62 s half-extent while the drawn rock was 0.74-1.4 s, and the ground mesh (4 m grid) differed from the analytic ground the physics uses by RMS 0.63 m / max 1.7 m on steep rocky ground (crag creases, ledge risers, a 6 m noise octave). Fixed at the source in `terrain.js` (rounded ridges, ledge height scaled by relief, finest noise octave dropped on rough ground): RMS 0.10 m, max 0.37 m.
 - Not yet done: his real modules, rock textures, NPC mountain-road earthwork, the far-terrain horizon, v4 tree-fall physics.
+
+## 13. Alok's soils in the game (pkg28, 2026-12-20 .. 22)
+"Abhi sirf soils add karo sab jagah ... apna physics mat daalna ... nadi ke route mein bhi patthar bhar bhar ke daalna pahad side wala."
+- 15 soils with his textures and physics, rock texture on the boulders, jungle patches beside rivers, packed boulders on hill-side river stretches. Details and assumptions: `docs/SOIL_INTEGRATION.md`.
+- Fixed on the way: a hole in the ground when the camera was far from the car; tyre dust that hid the view; a crash when a spinning wheel threw clods; soil texture only near the car.
+- Next: grass, 35 trees, 5 weeds, 10 plants (his files), then the water engine.
+

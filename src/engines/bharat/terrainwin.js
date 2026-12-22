@@ -8,6 +8,9 @@
 import { COVER } from './regions.js';
 
 export const WN = 256, WC = 0.5, WSIZE = WN * WC, BS = 16;
+// FAR SOIL IDS: the same Gemini soil ids as the window's I texture, but 256 x 256 cells of 2 m = a 512 m square round the camera (unit 11). The ids in the near window stop 50 m from the eye, so the soil textures used to
+// exist only in a small circle that moved with the car (soil appeared ahead and vanished behind). With this the soils are drawn out to ~220 m everywhere, the same on every side, at a cheaper level of detail.
+export const FN = 256, FC = 2, FSIZE = FN * FC, FB = 8;      // cells, metres per cell, window size, block size in cells (16 m)
 
 export class TerrainWindow {
   constructor(gl) {
@@ -29,13 +32,83 @@ export class TerrainWindow {
     this.queue = []; this.queued = new Set(); this.dirty = false; this.cl = null; this.cx = 0; this.cz = 0;
     this.out = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; this.stats = { cells: 0, coarse: 0 };
     this.fine = new Uint8Array((WN / BS) * (WN / BS)); this._hs = new Float32Array(25);
+    // far soil ids (unit 11): soil 1, soil 2, share of 2, loose stones (not used far away) per 2 m cell
+    this.F = new Uint8Array(FN * FN * 4); this.tf = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + 11); gl.bindTexture(gl.TEXTURE_2D, this.tf);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, FN, FN, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.F);
+    for (const [pn, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, pn, v);
+    gl.activeTexture(gl.TEXTURE0);
+    this.fci = 1 << 30; this.fcj = 1 << 30; this.fox = 0; this.foz = 0; this.fsize = FSIZE; this.fon = false;
+    this.fq = []; this.fqd = new Set(); this.fdirty = false; this.fcl = null; this.fcells = 0;
+  }
+  // ---- the far window (soil ids only)
+  _fReset() { this.fci = 1 << 30; this.fcj = 1 << 30; this.fq.length = 0; this.fqd.clear(); this.fon = false; }
+  _fRebase(sx, sz) {
+    if (this.fci === 1 << 30) return;
+    const di = sx / FC, dj = sz / FC;      // sx, sz are multiples of 128 m, so whole cells
+    this.fci -= di; this.fcj -= dj; this.fox = this.fci * FC; this.foz = this.fcj * FC;
+    const q = this.fq.slice(); this.fq.length = 0; this.fqd.clear();
+    for (let k = 0; k < q.length; k += 2) this._fEnq(q[k] - di, q[k + 1] - dj);
+  }
+  _fEnq(bi, bj) { const k = bi * 131072 + bj; if (!this.fqd.has(k)) { this.fqd.add(k); this.fq.push(bi, bj); } }
+  _fUpdate(T, x, z, full) {
+    const t0 = performance.now();
+    const ci = Math.floor(x / FC) - FN / 2, cj = Math.floor(z / FC) - FN / 2;
+    if (Math.abs(ci - this.fci) >= FB || Math.abs(cj - this.fcj) >= FB) {
+      const first = this.fci === 1 << 30, oi = this.fci, oj = this.fcj;
+      this.fci = ci - (ci % FB + FB) % FB; this.fcj = cj - (cj % FB + FB) % FB;
+      this.fox = this.fci * FC; this.foz = this.fcj * FC;
+      this.fcl = T.baseClimate(this.fox + FSIZE / 2, this.foz + FSIZE / 2);
+      const old = this.fq.slice(); this.fq.length = 0; this.fqd.clear();
+      for (let k = 0; k < old.length; k += 2) if (old[k] >= this.fci && old[k] < this.fci + FN && old[k + 1] >= this.fcj && old[k + 1] < this.fcj + FN) this._fEnq(old[k], old[k + 1]);
+      const F = this.F;
+      for (let bj = 0; bj < FN / FB; bj++) for (let bi = 0; bi < FN / FB; bi++) {
+        const gi = this.fci + bi * FB, gj = this.fcj + bj * FB;
+        if (!first && gi >= oi && gi < oi + FN && gj >= oj && gj < oj + FN) continue;     // this block was already in the old window
+        this._fEnq(gi, gj);
+        // the slot still holds the ids of the block that was here 512 m ago: no soil (plain ground colour) is better than the wrong soil until the real ids are computed
+        for (let j = 0; j < FB; j++) { const wj = (((gj + j) % FN) + FN) % FN; for (let i = 0; i < FB; i++) { const wi = (((gi + i) % FN) + FN) % FN, o = (wj * FN + wi) * 4; F[o] = 0; F[o + 1] = 0; F[o + 2] = 0; F[o + 3] = 0; } }
+      }
+      this.fdirty = true;
+    }
+    if (this.fq.length) {
+      // nearest blocks first; at a boot / teleport (full) everything within 170 m at once, the rest in the following frames
+      const q = this.fq, n = q.length / 2, d = [];
+      for (let k = 0; k < n; k++) d.push([Math.hypot((q[2 * k] + FB / 2) * FC - x, (q[2 * k + 1] + FB / 2) * FC - z), q[2 * k], q[2 * k + 1]]);
+      d.sort((a, b) => a[0] - b[0]);
+      let k = 0;
+      for (; k < d.length && ((full && d[k][0] < 170) || k < 1 || performance.now() - t0 < 1.6); k++) { this._fFill(T, d[k][1], d[k][2]); this.fqd.delete(d[k][1] * 131072 + d[k][2]); }
+      this.fq.length = 0; for (let m = k; m < d.length; m++) this.fq.push(d[m][1], d[m][2]);
+      this.fdirty = true;
+    }
+    if (this.fdirty) this._fUpload();
+    if (!this.fon && this.fci !== 1 << 30) { let near = true; for (let k = 0; k < this.fq.length; k += 2) if (Math.hypot((this.fq[k] + FB / 2) * FC - x, (this.fq[k + 1] + FB / 2) * FC - z) < 60) { near = false; break; } this.fon = near; }
+  }
+  _fFill(T, gi, gj) {
+    const F = this.F, out = this.out, cl = this.fcl, E0 = T.E0;
+    for (let j = 0; j < FB; j++) for (let i = 0; i < FB; i++) {
+      const ci = gi + i, cj = gj + j, x = (ci + 0.5) * FC, z = (cj + 0.5) * FC;
+      const wi = ((ci % FN) + FN) % FN, wj = ((cj % FN) + FN) % FN, o = (wj * FN + wi) * 4;
+      T.groundAt(x, z, T.elev(x, z), T.slopeNy(x, z), cl, out);
+      const h = out[5] > 0.5;                                   // rock, snow, asphalt: not soil
+      F[o] = h ? 0 : out[6]; F[o + 1] = h ? 0 : out[7]; F[o + 2] = Math.round(out[8] * 255); F[o + 3] = Math.round(out[9] * 255);
+    }
+    this.fcells += FB * FB;
+  }
+  _fUpload() {
+    const gl = this.gl; this.fdirty = false;
+    gl.activeTexture(gl.TEXTURE0 + 11); gl.bindTexture(gl.TEXTURE_2D, this.tf);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, FN, FN, gl.RGBA, gl.UNSIGNED_BYTE, this.F);
+    gl.activeTexture(gl.TEXTURE0);
   }
   _slot(gi, gj) { const n = WN / BS; return ((((gj / BS) % n) + n) % n) * n + ((((gi / BS) % n) + n) % n); }
   // everything is stale (a new frame of reference, new stamps / river carve)
-  reset() { this.ci = 1 << 30; this.cj = 1 << 30; this.queue.length = 0; this.queued.clear(); this.on = false; this.fine.fill(0); }
+  reset() { this.ci = 1 << 30; this.cj = 1 << 30; this.queue.length = 0; this.queued.clear(); this.on = false; this.fine.fill(0); this._fReset(); }
   // the world is re-centred by (sx, sz) (multiples of the 128 m window, so every cell keeps its slot) and all heights move by dyB: nothing is recomputed, the ground stays where it is
   rebase(sx, sz, dyB) {
     if (this.ci === 1 << 30) return;
+    this._fRebase(sx, sz);
     const di = sx / WC, dj = sz / WC;
     this.ci -= di; this.cj -= dj; this.ox = this.ci * WC; this.oz = this.cj * WC; this.cx -= sx; this.cz -= sz;
     const H = this.H; for (let i = 0; i < H.length; i++) H[i] += dyB;
@@ -78,6 +151,7 @@ export class TerrainWindow {
       this.dirty = true;
     }
     if (this.dirty) this._upload();
+    this._fUpdate(T, x, z, full);
     // switched on once the blocks round the camera exist (the far blocks may still be on their way)
     if (!this.on && this.ci !== 1 << 30) { let near = true; for (let k = 0; k < this.queue.length; k += 2) if (Math.hypot((this.queue[k] + BS / 2) * WC - x, (this.queue[k + 1] + BS / 2) * WC - z) < 40) { near = false; break; } this.on = near; }
   }

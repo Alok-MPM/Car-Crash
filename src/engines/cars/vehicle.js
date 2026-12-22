@@ -367,6 +367,7 @@ export class Vehicle {
           w.soft = true;
           const hh = so.heightAt(px, pz);
           w.sink = -hh;
+          if (so.apply) so.apply(w, px, pz);          // the soil module's friction / rolling resistance for this wheel in this step (his numbers)
           if (hh !== 0) hit = { t: hit.t - hh / up[1], n: hit.n, ground: true };
         }
       }

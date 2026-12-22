@@ -11,8 +11,8 @@ export class SoilLib {
   constructor(gl, aniso, set) {
     this.gl = gl; this.aniso = aniso; this.set = set;
     this.N = Math.min(SMAX, set.soils.length); this.size = Math.max(16, Math.min(1024, set.size | 0 || 256));
-    this.M = new Float32Array(SMAX * 4); this.P = new Float32Array(SMAX * 4); this.K = new Float32Array(SMAX);
-    for (let i = 0; i < this.N; i++) { const s = set.soils[i], r = s.rough || [0.9, 0.5]; this.P[i * 4] = r[0]; this.P[i * 4 + 1] = r[1]; this.P[i * 4 + 2] = 0.5; this.P[i * 4 + 3] = Math.max(0.05, s.depth || 1); this.K[i] = s.aligned ? 1 : 0; }
+    this.M = new Float32Array(SMAX * 4); this.P = new Float32Array(SMAX * 4); this.K = new Float32Array(SMAX); this.S = new Float32Array(SMAX).fill(1);
+    for (let i = 0; i < this.N; i++) { const s = set.soils[i], r = s.rough || [0.9, 0.5]; this.P[i * 4] = r[0]; this.P[i * 4 + 1] = r[1]; this.P[i * 4 + 2] = 0.5; this.P[i * 4 + 3] = Math.max(0.05, s.depth || 1); this.K[i] = s.aligned ? 1 : 0; this.S[i] = 1 / (s.tile || 1); }
     this.ready = 0; this.mode = 'idle'; this.t0 = 0; this.ms = 0; this.errors = []; this.dead = false;
     const lv = Math.floor(Math.log2(this.size)) + 1;
     this.A = this._arr(gl.SRGB8_ALPHA8, lv); this.B = this._arr(gl.RGBA8, lv); this.C = this._arr(gl.SRGB8_ALPHA8, lv);
@@ -31,9 +31,10 @@ export class SoilLib {
   }
   _ok(a) { return a && a.length === this.size * this.size * 4; }
   // one baked soil arrives: upload its layers, rebuild the mip chains, switch it on. A wrong-sized array is refused (reported in .errors), never uploaded.
-  put(i, A, B, C, mean, rm) {
+  put(i, A, B, C, mean, rm, extra) {
     if (this.dead || i < 0 || i >= this.N) return;
     const s = this.set.soils[i], key = s ? s.key : i;
+    if (s && extra) { s.extra = extra; if (this.onExtra) this.onExtra(i, extra); }   // whatever else the baker knows about this soil (his stones ...): the soil module reads it through soilInfo(id).extra
     if (!this._ok(A) || !this._ok(B)) { this.errors.push(`soil ${key}: texture A/B must be Uint8Array(${this.size * this.size * 4})`); return; }
     const gl = this.gl, S = this.size;
     gl.activeTexture(gl.TEXTURE0 + 8);
@@ -55,7 +56,7 @@ export class SoilLib {
       try {
         const url = URL.createObjectURL(new Blob([set.worker], { type: 'text/javascript' }));
         const w = new Worker(url); this.worker = w; this.mode = 'worker';
-        w.onmessage = (e) => { const d = e.data; if (d && typeof d.i === 'number') this.put(d.i, d.A, d.B, d.C, d.mean, d.rm); };
+        w.onmessage = (e) => { const d = e.data; if (d && d.error) this.errors.push(`soil ${d.i}: ${d.error}`); else if (d && typeof d.i === 'number') this.put(d.i, d.A, d.B, d.C, d.mean, d.rm, d.extra); };
         w.onerror = () => { if (this.ready < this.N && this.mode === 'worker') { this.worker = null; this._steps(); } };
         w.postMessage({ size: this.size });
         return;
@@ -75,8 +76,8 @@ export class SoilLib {
       if (done.has(i)) return next();
       try {
         const p = s.textures || (typeof s.bake === 'function' ? s.bake(size) : null);
-        if (p && typeof p.then === 'function') p.then((q) => { if (q) this.put(i, q.A, q.B, q.C, q.mean, q.rm); next(); }, (e) => { this.errors.push(`soil ${s.key}: ${e && e.message}`); next(); });
-        else { if (p) this.put(i, p.A, p.B, p.C, p.mean, p.rm); next(); }
+        if (p && typeof p.then === 'function') p.then((q) => { if (q) this.put(i, q.A, q.B, q.C, q.mean, q.rm, q.extra); next(); }, (e) => { this.errors.push(`soil ${s.key}: ${e && e.message}`); next(); });
+        else { if (p) this.put(i, p.A, p.B, p.C, p.mean, p.rm, p.extra); next(); }
       } catch (e) { this.errors.push(`soil ${s.key}: ${e && e.message}`); next(); }
     };
     setTimeout(() => go(0), 400);

@@ -1,3 +1,5 @@
+> pkg28: the soil module is now in `src/modules/soil.js`, built from Alok's two labs. See `docs/SOIL_INTEGRATION.md`.
+
 # Soil / excavation module — what the host game needs (integration brief)
 
 For whoever writes the soil module. The host game (Crash Yard, hand-written WebGL2, runs on a Samsung Tab S10 FE+ browser, 30 fps target) will plug the module in without redesigning it. Deliver the module's own logic as plain JS (ES module, no libraries) plus a small demo page, and keep the points below true so the plug-in is a thin adapter, not a rewrite.

@@ -33,7 +33,7 @@ export function installModules(bharat, say) {
   put('soil', 'soil', soil, (m) => bharat.soil.install(m));
   put('vegetation', 'vegetation', vegetation, (m) => bharat.veg.install(m));
   put('mountainSoil', 'mountain soil', mountainSoil, (m) => bharat.setMountainSoil(m));
-  put('rockSkin', 'rock skin', rockSkin, (m) => bharat.boulders.setSkin(m));
+  put('rockSkin', 'rock skin', rockSkin, (m) => { bharat.boulders.setSkin(m); if (m.load) m.load(bharat.boulders.r); });   // load(renderer): bakes the rock texture in the background and puts it into the material
   bharat.moduleReport = report;
   return report;
 }

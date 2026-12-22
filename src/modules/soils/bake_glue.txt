@@ -1,0 +1,86 @@
+
+// ===== glue (written by Claude): turns his canvases into the three textures of the soil-set contract (A albedo+roughness, B normal xy + crack + height, C cut side) =====
+// bakeSoil(key, S) -> { A, B, C (Uint8Array S*S*4), mean (linear rgb), rm (mean roughness), extra }
+var __SRGB = (function () { var t = new Float32Array(256); for (var i = 0; i < 256; i++) { var c = i / 255; t[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); } return t; })();
+function __pix(cv) { return cv.getContext('2d').getImageData(0, 0, cv.width, cv.height); }
+// fit an RGBA image to S x S: copy when equal, area average when larger, bilinear when smaller (non square sources are stretched: the cut side textures are wide strips)
+function __fit(img, S) {
+  var w = img.width, h = img.height, src = img.data, out = new Uint8Array(S * S * 4);
+  if (w === S && h === S) { out.set(src); return out; }
+  for (var y = 0; y < S; y++) {
+    var y0 = y * h / S, y1 = (y + 1) * h / S;
+    for (var x = 0; x < S; x++) {
+      var x0 = x * w / S, x1 = (x + 1) * w / S, o = (y * S + x) * 4;
+      if (w >= S && h >= S) {
+        var r = 0, g = 0, b = 0, a = 0, n = 0;
+        for (var yy = Math.floor(y0); yy < Math.ceil(y1); yy++) for (var xx = Math.floor(x0); xx < Math.ceil(x1); xx++) { var p = (yy * w + xx) * 4; r += src[p]; g += src[p + 1]; b += src[p + 2]; a += src[p + 3]; n++; }
+        out[o] = r / n; out[o + 1] = g / n; out[o + 2] = b / n; out[o + 3] = a / n;
+      } else {
+        var fx = Math.min(w - 1, Math.max(0, (x + 0.5) * w / S - 0.5)), fy = Math.min(h - 1, Math.max(0, (y + 0.5) * h / S - 0.5));
+        var ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy, ix1 = Math.min(w - 1, ix + 1), iy1 = Math.min(h - 1, iy + 1);
+        for (var c = 0; c < 4; c++) {
+          var v00 = src[(iy * w + ix) * 4 + c], v10 = src[(iy * w + ix1) * 4 + c], v01 = src[(iy1 * w + ix) * 4 + c], v11 = src[(iy1 * w + ix1) * 4 + c];
+          out[o + c] = (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+        }
+      }
+    }
+  }
+  return out;
+}
+function __seeded(seed) { var s = seed | 0; return function () { s = (s + 0x6D2B79F5) | 0; var t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function __pack(top, norm, rough, crack, height, side, S) {
+  // top, norm, side: Uint8Array S*S*4 (rgb used); rough, crack, height: Uint8Array S*S*4 whose R channel carries the value
+  var N = S * S, A = new Uint8Array(N * 4), B = new Uint8Array(N * 4), C = new Uint8Array(N * 4), sr = 0, sg = 0, sb = 0, sa = 0;
+  for (var i = 0; i < N; i++) {
+    var o = i * 4;
+    A[o] = top[o]; A[o + 1] = top[o + 1]; A[o + 2] = top[o + 2]; A[o + 3] = rough[o];
+    B[o] = norm[o]; B[o + 1] = norm[o + 1]; B[o + 2] = crack[o]; B[o + 3] = height[o];
+    C[o] = side[o]; C[o + 1] = side[o + 1]; C[o + 2] = side[o + 2]; C[o + 3] = 255;
+    sr += __SRGB[top[o]]; sg += __SRGB[top[o + 1]]; sb += __SRGB[top[o + 2]]; sa += rough[o];
+  }
+  return { A: A, B: B, C: C, mean: [sr / N, sg / N, sb / N], rm: sa / N / 255 };
+}
+function __bihar(key, S) {
+  var t = generateSoilTextures(SOILS[key]);
+  var top = __fit(__pix(t.topColCanvas), S), norm = __fit(__pix(t.topNormCanvas), S), tr = __fit(__pix(t.topRoughCanvas), S), side = __fit(__pix(t.sideColCanvas), S);
+  // his rough canvas: r = roughness, g = crack field, b = height
+  var rough = new Uint8Array(S * S * 4), crack = new Uint8Array(S * S * 4), height = new Uint8Array(S * S * 4);
+  for (var i = 0; i < S * S; i++) { var o = i * 4; rough[o] = tr[o]; crack[o] = tr[o + 1]; height[o] = tr[o + 2]; }
+  var r = __pack(top, norm, rough, crack, height, side, S);
+  r.extra = { stones: t.stones };
+  return r;
+}
+function __plane(buf, w, h, scale, S) { // Float32 height buffer -> fitted byte plane (R channel)
+  var d = new Uint8ClampedArray(w * h * 4);
+  for (var i = 0; i < w * h; i++) { var v = Math.max(0, Math.min(255, buf[i] * scale * 255)); d[i * 4] = v; d[i * 4 + 3] = 255; }
+  return __fit({ data: d, width: w, height: h }, S);
+}
+function __jungle(biome, S, seed) {
+  var rnd = Math.random; Math.random = __seeded(seed);
+  try {
+    var maps, cut;
+    if (biome === 'jungle') { maps = generatePhotorealisticSoilMaps(); cut = createCutawayHorizonTexture(); }
+    else { maps = generatePahadiSoilMaps(biome); cut = createPahadiCutawayTexture(biome); }
+    var di = __pix(maps.diffuseTex.image), ni = __pix(maps.normalTex.image), ri = __pix(maps.roughTex.image), ci = __pix(cut.image);
+    var top = __fit(di, S), norm = __fit(ni, S), rough = __fit(ri, S), side = __fit(ci, S);
+    var height = __plane(maps.heightBuf, di.width, di.height, 1 / 1.4, S);
+    var crack = new Uint8Array(S * S * 4);
+    return __pack(top, norm, rough, crack, height, side, S);
+  } finally { Math.random = rnd; }
+}
+var JUNGLE_KEYS = { jungle: 'jungle', shivalik: 'shivalik', sukha_pahad: 'ladakh' };   // his biome ids ('ladakh' is his id for Sukha Pahad)
+function bakeSoil(key, S, seed) {
+  if (JUNGLE_KEYS[key]) return __jungle(JUNGLE_KEYS[key], S, seed || 7001);
+  return __bihar(key, S);
+}
+if (typeof importScripts === 'function' && typeof self !== 'undefined' && typeof ORDER !== 'undefined') {
+  self.onmessage = function (e) {
+    var S = e.data && e.data.size ? e.data.size | 0 : 512;
+    for (var i = 0; i < ORDER.length; i++) {
+      try {
+        var r = bakeSoil(ORDER[i], S, 7001 + i);
+        self.postMessage({ i: i, A: r.A, B: r.B, C: r.C, mean: r.mean, rm: r.rm, extra: r.extra || null }, [r.A.buffer, r.B.buffer, r.C.buffer]);
+      } catch (err) { self.postMessage({ i: i, error: String(err && err.message || err) }); }
+    }
+  };
+}

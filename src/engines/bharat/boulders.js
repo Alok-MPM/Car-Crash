@@ -4,7 +4,8 @@
 //   Placement (deterministic in the global pixel grid, so the same rock stands in the same place after a re-centre and when you come back):
 //     - height: none on the plain; they begin on the low hills (above ~250 m, rare) and thicken toward the high country (thick from ~2000 m), bigger with height;
 //     - steepness: more of them on steep ground (rock fall / scree below the cliffs), fewer on the gentle slopes;
-//     - river beds above ~120 m (the rivers of the mountains): rocks in and beside the channel, smaller ones (water-worn), none on a built-up site (platform / road stamp).
+//     - river beds above ~120 m, and every river stretch that runs in or beside hills: rocks in and beside the channel, smaller ones (water-worn), packed thick on the mountain side (up to three in a cell),
+//       none on a built-up site (platform / road stamp).
 //     - every rock is sunk into the ground: its underside lies a little under the LOWEST ground of its footprint, so on a steep slope it never hangs in the air on the downhill side.
 //   Window: cells of about 14 m round the player (420 m), rebuilt in slices of a few ms when the player has moved 150 m (never in one frame).
 //   PHYSICS = THE DRAWN ROCK. Every rock of 0.7 m and up within 80 m of the player gets fixed boxes made FROM ITS OWN MESH: a stepped copy of the drawn stone, in a grid of 2, 4, 7 or 12 cells by size (the box tops follow the middle of the surface: on a flank the step is as often above the stone as below it). So nothing hangs in the air and nothing passes through the rock. Bodies are kept per rock (added when the player comes within 80 m, removed beyond 100 m), never torn down and rebuilt together.
@@ -94,16 +95,18 @@ export class Boulders {
     this.mat = { kind: 0, base: [1, 1, 1], rough: 0.96, texScale: 1 };
     this.colour = null;                                                                                              // skin colour rule: (rock) => [r, g, b] (default below)
     this.mesh = null; this.model = new Float32Array(16); this.model[0] = this.model[5] = this.model[10] = this.model[15] = 1;
-    this.bmap = new Map(); this.job = null; this.center = null; this.key = ''; this.list = null;
+    this.bmap = new Map(); this.hills = new Map(); this.job = null; this.center = null; this.key = ''; this.list = null;
     this.stats = { n: 0, bodies: 0, boxes: 0, ms: 0, builds: 0 };
     this.V = null; this.A = null; this.setSkin({});
   }
   // THE DOOR FOR ALOK'S ROCKS. All fields are optional; what is missing stays the placeholder.
   //   variants: [{ P: [[x,y,z]...], N: [[nx,ny,nz]...], F: [[a,b,c]...] }]   rock shapes in unit space (radius about 1, y up, the underside at the lowest y; any number of shapes)
   //   material: a renderer material ({ kind, base, rough, texScale, map ...}) used for EVERY boulder: his rock texture goes here
-  //   colour:   (rock) => [r, g, b]   per-rock vertex tint (rock = { s, t, e, river }); return [1,1,1] to show his texture untouched
+  //   colour:   (rock) => [r, g, b]   per-rock vertex tint (rock = { id, s, t, e, river }); return [1,1,1] to show his texture untouched
+  //   uvScale:  texture coordinates are metres on the rock; uvScale 0.33 = the texture repeats every 3 m
   // Physics follows the shapes by itself (the boxes are made from whatever mesh is set here).
-  setSkin({ variants, material, colour } = {}) {
+  setSkin({ variants, material, colour, uvScale } = {}) {
+    if (uvScale) this.uvScale = uvScale;
     if (variants && variants.length) { this.V = variants.map((v) => ({ P: v.P, N: v.N || normals(v.P, v.F), F: v.F })); } else if (!this.V || variants === null) this.V = makeVariants();
     this.A = this.V.map(analyse);
     if (material) this.mat = material;
@@ -116,15 +119,31 @@ export class Boulders {
     this._clear();
   }
   // rules: how likely is a rock in this cell, how big (all from height, slope, river)
+  // how close a river stretch is to hill country (0 = open plain .. 1 = in the hills): the highest ground 300 and 800 m round it against the bed here; the highest ground is kept per 96 m block
+  _hill(x, z, y, e) {
+    const key = Math.floor(x / 96) * 65536 + Math.floor(z / 96);
+    let top = this.hills.get(key);
+    if (top === undefined) {
+      top = -1e9;
+      for (let q = 0; q < 16; q++) { const an = q * 0.7854, d = q < 8 ? 300 : 800, h = this.T.h(x + Math.cos(an) * d, z + Math.sin(an) * d); if (h > top) top = h; }
+      this.hills.set(key, top);
+    }
+    return Math.max(sstep(35, 130, top - y), sstep(220, 420, e));
+  }
   _density(x, z, e, rv) {
-    const T = this.T;
-    if (e < 250) { if (!(e > 120 && rv && rv.k > 0.25)) return null; }
+    const T = this.T, wet = !!(rv && rv.k > 0.25), hill = wet ? this._hill(x, z, T.h(x, z), e) : 0;
+    if (e < 250 && !(wet && (e > 120 || hill > 0.02))) return null;                                                // the open plain: silt and sand, no boulders
     const hx = T.h(x + 5, z), hxm = T.h(x - 5, z), hz = T.h(x, z + 5), hzm = T.h(x, z - 5);
     const slope = Math.hypot(hx - hxm, hz - hzm) / 10, steep = sstep(0.35, 1.3, slope), alt = sstep(700, 3000, e);
     let p = 0.012 * sstep(250, 700, e) + alt * (0.08 + 0.5 * steep);
     let sz = 0.9 + 1.8 * alt + 1.2 * steep, river = 0;
-    if (rv && rv.k > 0.25 && e > 120) { river = sstep(0.25, 0.9, rv.k); p = Math.max(p, 0.42 * river * sstep(120, 600, e)); sz = Math.min(sz, 0.9 + 1.6 * sstep(120, 1800, e)); }
-    return p > 0.003 ? { p, sz, river } : null;
+    let n = 1;
+    if (wet) {
+      // the mountain side of a river is packed with boulders (the water engine will run into them): up to three in a cell
+      river = sstep(0.25, 0.9, rv.k); p = Math.max(p, river * Math.max(0.42 * sstep(120, 600, e), 0.9 * hill));
+      sz = Math.min(sz, 0.9 + 1.6 * sstep(120, 1800, e) + 0.4 * hill); n = 1 + Math.round(2 * hill);
+    }
+    return p > 0.003 ? { p, sz, river, n } : null;
   }
   _start(pl) {
     const T = this.T, pp = T.toPix(pl[0], pl[2]), cx = Math.floor(pp[0] / CELL), cy = Math.floor(pp[1] / CELL), rc = Math.ceil(R / (T.sx * CELL));
@@ -146,27 +165,35 @@ export class Boulders {
     const J = this.job, T = this.T, t0 = performance.now(), W = 2 * J.rc + 1;
     while (J.i < J.n && performance.now() - t0 < BUDGET_MS) {
       const i = J.i++, ci = J.cx - J.rc + (i % W), cj = J.cy - J.rc + ((i / W) | 0);
-      const h0 = hash(ci, cj, 1), px = (ci + hash(ci, cj, 2)) * CELL, py = (cj + hash(ci, cj, 3)) * CELL;
-      const x = (px - T.gx0) * T.sx, z = (py - T.gy0) * T.sz, d = Math.hypot(x - J.pl[0], z - J.pl[1]);
-      if (d > R) continue;
-      if (T.stampW(x, z) > 0.01) continue;                                                                          // a platform / road / construction site: no rocks
-      if (this.zones) { let cl = false; for (const q of this.zones) if (Math.hypot((px - q.gx) * T.sx, (py - q.gy) * T.sz) < q.r) { cl = true; break; } if (cl) continue; }   // a clear zone (where the player was put down)
-      const y = T.h(x, z), e = T.E0 + y;
-      if (e < 120) continue;
-      const rv = e < 1800 ? T.rivers.eval(x, z) : null, dn = this._density(x, z, e, rv);
-      if (!dn || h0 > dn.p) continue;
-      const u = hash(ci, cj, 4), size = Math.min(16, dn.sz * (0.35 + 5.5 * u * u * u * u) * (0.7 + 0.6 * hash(ci, cj, 5)));
-      const v = (hash(ci, cj, 7) * this.V.length) | 0, yaw = hash(ci, cj, 6) * 6.283;
-      // sunk into the ground: the underside goes a little under the LOWEST ground of the footprint (8 points round the rock), so no rock hangs in the air on the downhill side
-      const A = this.A[v], ext = 0.7 * size * Math.max(A.x1, -A.x0, A.z1, -A.z0);
-      let low = y;
-      for (let q = 0; q < 8; q++) { const an = q * 0.7854, hq = T.h(x + Math.cos(an) * ext, z + Math.sin(an) * ext); if (hq < low) low = hq; }
-      const sy = size * 0.9, yo = low - A.y0 * sy - EMBED * size;
-      J.list.push({ id: ci * 1000003 + cj, x, y: yo, z, ground: y, d, s: size, yaw, v, t: hash(ci, cj, 10), e, river: dn.river });
+      const dn = this._place(J, ci, cj, 0, null);                                                                  // the cell's first rock decides how many the cell may hold
+      // the extra rocks only near the player: far rocks beyond the list's cap would be thrown away anyway
+      if (dn && dn.n > 1 && Math.hypot(((ci + 0.5) * CELL - T.gx0) * T.sx - J.pl[0], ((cj + 0.5) * CELL - T.gy0) * T.sz - J.pl[1]) < 260) for (let k = 1; k < dn.n; k++) this._place(J, ci, cj, k, dn);
     }
     if (J.i < J.n) return;
     this.job = null; this.center = J.pl; this.key = J.key;
     this._build(J.list);
+  }
+  // rock number k of the cell (ci, cj): the same hash every time, so it stands in the same place when you come back. Returns the cell's rules (first rock only needs them).
+  _place(J, ci, cj, k, cellRules) {
+    const T = this.T, o = k * 16;
+    const h0 = hash(ci, cj, o + 1), px = (ci + hash(ci, cj, o + 2)) * CELL, py = (cj + hash(ci, cj, o + 3)) * CELL;
+    const x = (px - T.gx0) * T.sx, z = (py - T.gy0) * T.sz, d = Math.hypot(x - J.pl[0], z - J.pl[1]);
+    if (d > R) return null;
+    if (T.stampW(x, z) > 0.01) return null;                                                                        // a platform / road / construction site: no rocks
+    if (this.zones) for (const q of this.zones) if (Math.hypot((px - q.gx) * T.sx, (py - q.gy) * T.sz) < q.r) return null;   // a clear zone (where the player was put down)
+    const y = T.h(x, z), e = T.E0 + y;
+    if (e < 45) return null;
+    const rv = e < 1800 ? T.rivers.eval(x, z) : null, dn = cellRules ? (rv && rv.k > 0.25 ? cellRules : null) : this._density(x, z, e, rv);
+    if (!dn || h0 > dn.p) return dn;
+    const u = hash(ci, cj, o + 4), size = Math.min(16, dn.sz * (0.35 + 5.5 * u * u * u * u) * (0.7 + 0.6 * hash(ci, cj, o + 5)));
+    const v = (hash(ci, cj, o + 7) * this.V.length) | 0, yaw = hash(ci, cj, o + 6) * 6.283;
+    // sunk into the ground: the underside goes a little under the LOWEST ground of the footprint (8 points round the rock), so no rock hangs in the air on the downhill side
+    const A = this.A[v], ext = 0.7 * size * Math.max(A.x1, -A.x0, A.z1, -A.z0);
+    let low = y;
+    for (let q = 0; q < 8; q++) { const an = q * 0.7854, hq = T.h(x + Math.cos(an) * ext, z + Math.sin(an) * ext); if (hq < low) low = hq; }
+    const sy = size * 0.9, yo = low - A.y0 * sy - EMBED * size;
+    J.list.push({ id: (ci * 1000003 + cj) * 4 + k, x, y: yo, z, ground: y, d, s: size, yaw, v, t: hash(ci, cj, o + 10), e, river: dn.river });
+    return dn;
   }
   _build(list) {
     const t0 = performance.now();
@@ -178,6 +205,7 @@ export class Boulders {
     if (!list.length) { this.stats.n = 0; return; }
     const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = new Uint32Array(nf * 3);
     let o = 0, k = 0;
+    const uvk = this.uvScale || 1;
     for (const b of list) {
       const V = this.V[b.v], c = Math.cos(b.yaw), s = Math.sin(b.yaw), sx = b.s, sy = b.s * 0.9, sz = b.s;
       let cr, cg, cb;
@@ -196,6 +224,7 @@ export class Boulders {
         // texture coordinates: a box mapping at real size (1 unit = 1 m), so a texture has the same grain on a small and on a big rock
         const ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2]);
         if (ay >= ax && ay >= az) { uv[o * 2] = lx; uv[o * 2 + 1] = lz; } else if (ax >= az) { uv[o * 2] = lz; uv[o * 2 + 1] = ly; } else { uv[o * 2] = lx; uv[o * 2 + 1] = ly; }
+        uv[o * 2] *= uvk; uv[o * 2 + 1] *= uvk;
       }
       for (const f of V.F) { idx[k++] = base + f[0]; idx[k++] = base + f[1]; idx[k++] = base + f[2]; }
     }
@@ -237,7 +266,7 @@ export class Boulders {
   }
   _count() { let n = 0; for (const b of this.bmap.values()) n += b.shapes.length; this.stats.bodies = this.bmap.size; this.stats.boxes = n; }
   _dropBodies() { if (this.bmap.size) { this.world.removeMany([...this.bmap.values()]); this.bmap.clear(); } this.stats.bodies = 0; this.stats.boxes = 0; }
-  _clear() { this._dropBodies(); if (this.mesh) { this.r.deleteMesh(this.mesh); this.mesh = null; } this.list = null; this._grid = null; this.center = null; this.job = null; this.stats.n = 0; }
+  _clear() { this.hills.clear(); this._dropBodies(); if (this.mesh) { this.r.deleteMesh(this.mesh); this.mesh = null; } this.list = null; this._grid = null; this.center = null; this.job = null; this.stats.n = 0; }
   draw() { if (this.on && this.mesh) this.r.add(this.mesh, this.model, { cast: false }); }
   // everything goes (the layer is switched off, or Bharat is left)
   dispose() { this._clear(); }

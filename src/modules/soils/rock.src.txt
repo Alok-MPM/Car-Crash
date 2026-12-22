@@ -1,0 +1,125 @@
+// BAKING SOURCE of the rock texture (generated, verbatim): lines 2185-2301 of the jungle lab file, createMossyJungleRockTextures(). Same shim as bake.src.txt.
+
+var __host = (typeof self !== 'undefined') ? self : globalThis;
+var document = (typeof __host.document !== 'undefined' && __host.document && __host.document.createElement) ? __host.document : { createElement: function () { return new OffscreenCanvas(1, 1); } };
+var THREE = { RepeatWrapping: 1000, ClampToEdgeWrapping: 1001, CanvasTexture: function (c) { this.image = c; this.repeat = { set: function () {} }; this.anisotropy = 1; } };
+var renderer = { capabilities: { getMaxAnisotropy: function () { return 1; } } };
+
+      function createMossyJungleRockTextures() {
+        const S = 512;
+        const perm = new Uint8Array(512);
+        for (let i = 0; i < 256; i++) perm[i] = i;
+        for (let i = 255; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
+        }
+        for (let i = 0; i < 256; i++) perm[i + 256] = perm[i];
+
+        function vNoise(x, y, freq) {
+          const fx = x * freq, fy = y * freq;
+          const ix = Math.floor(fx), iy = Math.floor(fy);
+          const tx = fx - ix, ty = fy - iy;
+          const u = tx * tx * (3 - 2 * tx), v = ty * ty * (3 - 2 * ty);
+          const f = Math.round(freq);
+          const h = (a, b) => perm[(perm[a & 255] + (b & 255)) & 255] / 255;
+          const a = h(ix % f, iy % f), b = h((ix + 1) % f, iy % f);
+          const c = h(ix % f, (iy + 1) % f), d = h((ix + 1) % f, (iy + 1) % f);
+          return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+        }
+
+        const hBuf = new Float32Array(S * S);
+        for (let y = 0; y < S; y++) {
+          const ny = y / S;
+          for (let x = 0; x < S; x++) {
+            const nx = x / S;
+            // Multi-octave organic granite fBm (rough natural stone grain, zero banding!)
+            const n =
+              vNoise(nx, ny, 4) * 0.42 +
+              vNoise(nx, ny, 10) * 0.26 +
+              vNoise(nx, ny, 24) * 0.18 +
+              vNoise(nx, ny, 56) * 0.14;
+            hBuf[y * S + x] = n;
+          }
+        }
+
+        const cDiff = document.createElement('canvas');
+        cDiff.width = S; cDiff.height = S;
+        const dCtx = cDiff.getContext('2d');
+        const dImg = dCtx.createImageData(S, S);
+        const dd = dImg.data;
+
+        for (let y = 0; y < S; y++) {
+          const ny = y / S;
+          for (let x = 0; x < S; x++) {
+            const nx = x / S;
+            const idx = y * S + x;
+            const h = hBuf[idx];
+            const speckle = (Math.random() - 0.5) * 0.12;
+            const gVal = Math.max(0, Math.min(1, h + speckle));
+
+            // Authentic weathered Indian jungle granite/basalt tones (dark charcoal crevices to weathered grey-brown)
+            let r = 56 + gVal * 82;
+            let g = 55 + gVal * 79;
+            let b = 50 + gVal * 71;
+
+            // Subtle natural earthy lichen & dark olive moss patches (fBm blotches, never bright green stripes!)
+            const mossPatch = vNoise(nx + 0.37, ny + 0.19, 5) * 0.65 + vNoise(nx, ny, 16) * 0.35;
+            if (mossPatch > 0.66) {
+              const m = Math.min(1, (mossPatch - 0.66) * 3.2);
+              r = r * (1 - m * 0.55) + 48 * m * 0.55;
+              g = g * (1 - m * 0.42) + 64 * m * 0.42;
+              b = b * (1 - m * 0.68) + 24 * m * 0.68;
+            }
+            dd[idx * 4] = Math.floor(r);
+            dd[idx * 4 + 1] = Math.floor(g);
+            dd[idx * 4 + 2] = Math.floor(b);
+            dd[idx * 4 + 3] = 255;
+          }
+        }
+        dCtx.putImageData(dImg, 0, 0);
+
+        // Natural mineral speckles & jagged rock cracks
+        for (let i = 0; i < 65; i++) {
+          dCtx.strokeStyle = 'rgba(22, 20, 18, 0.36)';
+          dCtx.lineWidth = 0.7 + Math.random() * 1.4;
+          let cx = Math.random() * S, cy = Math.random() * S;
+          dCtx.beginPath();
+          dCtx.moveTo(cx, cy);
+          for (let k = 0; k < 5; k++) {
+            cx += (Math.random() - 0.5) * 44;
+            cy += (Math.random() - 0.5) * 44;
+            dCtx.lineTo(cx, cy);
+          }
+          dCtx.stroke();
+        }
+
+        // Sobel Tangent Normal Map for crisp rough stone surface
+        const cNorm = document.createElement('canvas');
+        cNorm.width = S; cNorm.height = S;
+        const nCtx = cNorm.getContext('2d');
+        const nImg = nCtx.createImageData(S, S);
+        const nd = nImg.data;
+        const str = 2.8;
+
+        for (let y = 0; y < S; y++) {
+          const ym = (y - 1 + S) % S, yp = (y + 1) % S;
+          for (let x = 0; x < S; x++) {
+            const xm = (x - 1 + S) % S, xp = (x + 1) % S;
+            const dx = (hBuf[ym*S+xp] + 2*hBuf[y*S+xp] + hBuf[yp*S+xp] - (hBuf[ym*S+xm] + 2*hBuf[y*S+xm] + hBuf[yp*S+xm])) * str;
+            const dy = (hBuf[yp*S+xm] + 2*hBuf[yp*S+x] + hBuf[yp*S+xp] - (hBuf[ym*S+xm] + 2*hBuf[ym*S+x] + hBuf[ym*S+xp])) * str;
+            const inv = 1 / Math.hypot(dx, dy, 1);
+            const o = (y * S + x) * 4;
+            nd[o] = Math.floor((-dx * inv * 0.5 + 0.5) * 255);
+            nd[o + 1] = Math.floor((-dy * inv * 0.5 + 0.5) * 255);
+            nd[o + 2] = Math.floor((inv * 0.5 + 0.5) * 255);
+            nd[o + 3] = 255;
+          }
+        }
+        nCtx.putImageData(nImg, 0, 0);
+
+        const rockDiff = new THREE.CanvasTexture(cDiff);
+        rockDiff.wrapS = rockDiff.wrapT = THREE.RepeatWrapping;
+        const rockNorm = new THREE.CanvasTexture(cNorm);
+        rockNorm.wrapS = rockNorm.wrapT = THREE.RepeatWrapping;
+        return { rockDiff, rockNorm };
+      }

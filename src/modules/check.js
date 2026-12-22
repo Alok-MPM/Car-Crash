@@ -3,11 +3,11 @@
 //   warnings -> installed, but "this name is not in the contract" (usually a spelling mistake such as heigthAt that would otherwise do nothing)
 const KNOWN = {
   soil: ['name', 'version', 'init', 'update', 'grow', 'draw', 'gpu', 'soft', 'heightAt', 'ext', 'wheel', 'dent', 'stateAt', 'materialAt', 'surfaceMaterial', 'layerColumn', 'dig', 'dump', 'spread', 'level', 'compact',
-    'onDig', 'onDump', 'onCollapse', 'serialize', 'deserialize', 'activate', 'freeze', 'rebase', 'reset', 'setLegacy', 'onStage', 'focus', 'dispose'],
+    'onDig', 'onDump', 'onCollapse', 'serialize', 'deserialize', 'activate', 'freeze', 'rebase', 'reset', 'setLegacy', 'onStage', 'focus', 'dispose', 'apply'],
   vegetation: ['name', 'version', 'species', 'init', 'update', 'draw', 'rebase', 'reset', 'replacesLegacyTrees', 'farAverage', 'dispose'],
 };
 const FUNCS = {
-  soil: ['init', 'update', 'grow', 'draw', 'gpu', 'soft', 'heightAt', 'wheel', 'dent', 'stateAt', 'materialAt', 'surfaceMaterial', 'layerColumn', 'dig', 'dump', 'spread', 'level', 'compact', 'serialize', 'deserialize', 'activate', 'freeze', 'rebase', 'reset', 'setLegacy', 'dispose'],
+  soil: ['init', 'update', 'grow', 'draw', 'gpu', 'soft', 'heightAt', 'apply', 'wheel', 'dent', 'stateAt', 'materialAt', 'surfaceMaterial', 'layerColumn', 'dig', 'dump', 'spread', 'level', 'compact', 'serialize', 'deserialize', 'activate', 'freeze', 'rebase', 'reset', 'setLegacy', 'dispose'],
   vegetation: ['init', 'update', 'draw', 'rebase', 'reset', 'dispose'],
 };
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -19,7 +19,7 @@ export function checkModule(kind, mod, opts) {
     if (typeof mod !== 'function') { errors.push('mountain soil must be a function fn(c): it writes the weight of each of its soils with c.put(key, weight)'); return { ok: false, errors, warnings }; }
     // a dry run on a few made-up mountain samples: it must not throw, must not write NaN or negative weights, and the keys it writes must be soils of the installed soil set (opts.keys)
     const seen = new Set(), bad = [];
-    const c = { e: 0, lat: 27, ny: 0.8, steep: 0.2, rockK: 0, snow: 0, alp: 0, n1: 0, n2: 0, m: 0.4, gx: 0, gy: 0, put: (k, w) => { seen.add(k); if (!fin(w) || w < 0 || w > 1.0001) bad.push(k + '=' + w); } };
+    const c = { e: 0, lat: 27, lon: 85, A: 0.3, forest: 0.4, kh: 0.3, cult: 0, ny: 0.8, steep: 0.2, rockK: 0, snow: 0, alp: 0, n1: 0, n2: 0, m: 0.4, gx: 0, gy: 0, put: (k, w) => { seen.add(k); if (!fin(w) || w < 0 || w > 1.0001) bad.push(k + '=' + w); } };
     try {
       for (const [e, ny, steep, alp, n1] of [[600, 0.9, 0.05, 0, 0.2], [1500, 0.7, 0.3, 0, -0.4], [2600, 0.55, 0.55, 0.1, 0.5], [3600, 0.8, 0.2, 0.6, 0.1], [4300, 0.5, 0.6, 1, -0.7]]) {
         Object.assign(c, { e, ny, steep, alp, n1, n2: -n1, rockK: steep > 0.5 ? 0.5 : 0, snow: e > 4000 ? 0.2 : 0 }); mod(c);
@@ -43,7 +43,7 @@ export function checkModule(kind, mod, opts) {
       if (!s || typeof s !== 'object') { errors.push(w + 'must be an object'); return; }
       if (typeof s.key !== 'string' || !s.key) { errors.push(w + 'key must be a text'); return; }
       if (keys.has(s.key)) errors.push(w + 'key used twice'); keys.add(s.key);
-      for (const k of Object.keys(s)) if (!['key', 'name', 'moisture', 'colour', 'mean', 'stones', 'rough', 'depth', 'aligned', 'layers', 'phys', 'bake', 'textures'].includes(k)) warnings.push(w + '"' + k + '" is not in the soil contract (ignored)');
+      for (const k of Object.keys(s)) if (!['key', 'name', 'moisture', 'colour', 'mean', 'stones', 'rough', 'depth', 'aligned', 'tile', 'layers', 'phys', 'bake', 'textures'].includes(k)) warnings.push(w + '"' + k + '" is not in the soil contract (ignored)');
       if (s.moisture !== undefined && !(fin(s.moisture) && s.moisture >= 0 && s.moisture <= 1)) errors.push(w + 'moisture must be 0..1');
       if (s.colour === undefined && s.mean === undefined) errors.push(w + 'needs colour { dry: [r,g,b], wet: [r,g,b] } (linear 0..1) or mean: [r,g,b]');
       if (s.colour !== undefined && !(s.colour && rgb(s.colour.dry) && (s.colour.wet === undefined || rgb(s.colour.wet)))) errors.push(w + 'colour.dry / colour.wet must be [r, g, b] numbers, linear 0..1');
@@ -51,6 +51,7 @@ export function checkModule(kind, mod, opts) {
       if (s.stones !== undefined && !(fin(s.stones) && s.stones >= 0 && s.stones <= 1)) errors.push(w + 'stones must be 0..1');
       if (s.rough !== undefined && !(Array.isArray(s.rough) && s.rough.length === 2 && s.rough.every(fin))) errors.push(w + 'rough must be [dry, wet]');
       if (s.depth !== undefined && !(fin(s.depth) && s.depth > 0)) errors.push(w + 'depth must be metres > 0');
+      if (s.tile !== undefined && !(Number.isInteger(s.tile) && s.tile >= 1 && s.tile <= 64 && (s.tile & (s.tile - 1)) === 0)) errors.push(w + 'tile must be 1, 2, 4, 8, 16, 32 or 64 (metres covered by one texture; a power of two keeps the 512 m world wrap seamless)');
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => l && fin(l.end) && rgb(l.col)))) errors.push(w + 'layers must be [{ end: metres, col: [r, g, b] }, ...]');
       if (s.bake !== undefined && typeof s.bake !== 'function') errors.push(w + 'bake must be a function (size) => { A, B, C }');
       if (s.textures !== undefined && !(s.textures && s.textures.A && s.textures.B)) errors.push(w + 'textures must be { A, B, C? } (Uint8Array size x size x 4)');
@@ -59,7 +60,7 @@ export function checkModule(kind, mod, opts) {
   }
   if (kind === 'rockSkin') {
     if (typeof mod !== 'object') { errors.push('rock skin must be an object { variants, material, colour }'); return { ok: false, errors, warnings }; }
-    for (const k of Object.keys(mod)) if (!['variants', 'material', 'colour', 'name', 'version'].includes(k)) warnings.push('"' + k + '" is not in the rock skin contract (variants, material, colour)');
+    for (const k of Object.keys(mod)) if (!['variants', 'material', 'colour', 'uvScale', 'load', 'name', 'version'].includes(k)) warnings.push('"' + k + '" is not in the rock skin contract (variants, material, colour, uvScale, load)');
     if (mod.variants) {
       if (!Array.isArray(mod.variants) || !mod.variants.length) errors.push('variants must be a non-empty array');
       else mod.variants.forEach((v, i) => {
@@ -73,7 +74,8 @@ export function checkModule(kind, mod, opts) {
     return { ok: !errors.length, errors, warnings };
   }
   if (typeof mod !== 'object') { errors.push(kind + ' module must be an object'); return { ok: false, errors, warnings }; }
-  for (const k of Object.keys(mod)) if (!KNOWN[kind].includes(k)) warnings.push('"' + k + '" is not in the ' + kind + ' contract (a spelling mistake? it is ignored)');
+  // a plain object is checked for misspelt names; a class instance keeps its own fields (data, textures ...) and is checked for its functions only
+  if (Object.getPrototypeOf(mod) === Object.prototype) for (const k of Object.keys(mod)) if (!KNOWN[kind].includes(k)) warnings.push('"' + k + '" is not in the ' + kind + ' contract (a spelling mistake? it is ignored)');
   for (const k of FUNCS[kind]) if (mod[k] !== undefined && typeof mod[k] !== 'function') errors.push('"' + k + '" must be a function');
   if (kind === 'soil') {
     if (mod.ext !== undefined && !fin(mod.ext)) errors.push('ext must be a number (metres)');
