@@ -20,6 +20,7 @@ const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t 
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
 export const LEAF0 = 128, LEVELS = 6, REACH = 6200;
+const DRY = 0.06;      // moisture of all land while no water engine drives it (Alok, 2026-12-22: everything dry); set terrain.wetness = (x, z) => 0..1 to make ground wet from rain / weather
 
 export class Terrain {
   constructor(dem, r) {
@@ -30,6 +31,7 @@ export class Terrain {
     this.matIn = { ...this.mat, doubleSided: true };      // the same ground drawn from both sides: used only while the camera is UNDER the surface (inside a steep face / a crack), then the inside of the earth shows (darker), never the world through it
     this._in = false; this._cam = null;   // flake 4: the ground shader reads colour / moisture / cover from the vertices
     this.stats = { built: 0, leaves: 0, hits: 0 };
+    this.wetness = null;                               // the water engine's hook (see DRY above)
     this.detailOn = true;
     this.reg = new Regions(); this._gc = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; this._sm = [0, 0, 0, 0];
     this.rivers = new Rivers(this);                    // named river channels carved into h() (rivers.js)
@@ -189,12 +191,13 @@ export class Terrain {
       out[0] += (0.12 - out[0]) * sw; out[1] += (0.22 - out[1]) * sw; out[2] += (0.07 - out[2]) * sw; out[3] += (0.3 - out[3]) * sw; out[4] += (0.25 - out[4]) * sw; out[5] *= 1 - sw;
       for (let i = 0; i < SN; i++) W[i] *= 1 - sw;
     }
-    const cr = rv.ground(x, z, out, W);                 // river bed / bank / bars / flood silt: soil weights of the channel
+    const wet = this.wetness ? this.wetness(x, z) : DRY;
+    const cr = rv.ground(x, z, out, W, wet);            // river bed / bank / bars / flood silt: soil weights of the channel
     const tw = Math.min(1, this._sumW(W)), sm = this._sm;
-    if (tw > 0.003 && mixSoils(W, reg.season, sm) > 0) {
+    out[3] = Math.min(0.95, Math.max(0.03, wet + reg.nbv));
+    if (tw > 0.003 && mixSoils(W, reg.season, sm, wet) > 0) {
       const tone = reg.tone * (1 + (rv.tone - 1) * cr), mt = (1 - tw);
       out[0] = out[0] * mt + sm[0] * tone * tw; out[1] = out[1] * mt + sm[1] * tone * tw; out[2] = out[2] * mt + sm[2] * tone * tw;
-      out[3] = Math.min(0.95, Math.max(0.03, out[3] * mt + (sm[3] + reg.nbv) * tw));
       reg.lastSoil = [sm[0], sm[1], sm[2]];
     }
     if (res <= 1) {

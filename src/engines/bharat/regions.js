@@ -166,7 +166,7 @@ export class Regions {
       const add = (k, w) => { const i = SI[k]; if (i !== undefined) W[i] += w * out1; };
       add('khadar', wK); add('dry_sand', wS); add('bhangar', wB); add('ploughed', wP); add('paddy', wD);
     }
-    // bare rock / scree / snow. The designed Himalaya of the north (design.js, "sankshipt roop": a short range, so its snowline and rock line stand lower than the real ones) starts these 550 m lower;
+    // rocky heights and steep faces. No snow and no bare hard sheet (Alok, 2026-12-22): it is all stony mountain soil, the real rocks lie on it, and snow / glaciers will come from his weather and water later. The designed Himalaya of the north (design.js, "sankshipt roop": a short range, so its rock line stands lower than the real one) starts these 550 m lower;
     // the plain's soils end where the mountains begin (above about 450 m they fade out, the forest floor / meadow / scree / snow ground takes over)
     const dn = bihar && lat > 26.3 ? 550 : 0;
     if (bihar && e > 450) { const mt = 1 - sstep(450, 1000, e); if (mt < 1) for (let i = 0; i < SN; i++) W[i] *= mt; }
@@ -174,19 +174,19 @@ export class Regions {
     const alp = sstep(3200 - dn, 4300 - dn, e);                             // alpine: thin meadow and scree, no grass blades higher up
     if (alp > 0) { g = mixc(g, rockC, alp * 0.55); if (alp > 0.6) cover = COVER.BARE; }
     const rockK = Math.max(sstep(4200 - dn, 4900 - dn, e), steep * 0.95);
-    let hard = rockK > 0.55 ? 1 : 0;
-    g = mixc(g, rockC, rockK);
-    const snow = sstep(4900 - dn, 5500 - dn, e + 220 * n1) * (1 - steep * 0.8);
-    g = mixc(g, [0.78, 0.8, 0.83], snow);
-    if (snow > 0.5) hard = 1;
-    if (rockK > 0.4 || snow > 0.2) { cover = COVER.BARE; m = 0.4; }          // rock / scree / snow: not dry-cracked, not mud
+    const hard = 0, snow = 0;
+    g = mixc(g, rockC, rockK * 0.6);
+    if (rockK > 0.4) { cover = COVER.BARE; m = 0.4; }                        // rocky ground: no grass, not mud
     if (this.mountainSoil && (e > 450 || ny < 0.985 || forest > 0.04)) {
       // the soil set's mountain / forest soils (Jungle, Shivalik, Sukha Pahad): the function writes its weights with c.put; whatever it puts takes that share of the ground from the plain's soils
       const c = this._mc; c.e = e; c.lat = lat; c.lon = lon; c.ny = ny; c.steep = steep; c.rockK = rockK; c.snow = snow; c.alp = alp; c.n1 = n1; c.n2 = n2; c.m = m; c.gx = gx; c.gy = gy; c.A = A; c.forest = forest; c.kh = kh; c.cult = cultivable ? 1 : 0;
       this._wm = 0; this._mm = 0; this.mountainSoil(c);
       if (this._wm > 0) { const k = 1 - Math.min(1, this._wm), mm = this._mm; for (let i = 0; i < SN; i++) if (!((mm >> i) & 1)) W[i] *= k; }
     }
-    { const sk = (1 - rockK) * (1 - Math.min(1, snow * 1.6)); if (sk < 1) for (let i = 0; i < SN; i++) W[i] *= sk; }   // rock and snow are not soil
+    if (rockK > 0.001) {                                                        // rocky ground is soil too: the dry, stony mountain soil takes it over
+      const d = SI.sukha_pahad;
+      if (d !== undefined) { for (let i = 0; i < SN; i++) if (i !== d) W[i] *= 1 - rockK; W[d] += (1 - W[d]) * rockK; }
+    }
     this.lastSoil = soil;                                                       // the bare soil colour here (clods thrown by a wheel are this colour, whatever grows on it)
     this.tone = tone; this.nbv = 0.05 * nb;
     out[0] = g[0] * tone; out[1] = g[1] * tone; out[2] = g[2] * tone;

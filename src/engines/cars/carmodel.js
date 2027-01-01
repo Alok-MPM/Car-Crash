@@ -218,8 +218,8 @@ export const MATS = {
   chrome: { kind: 0, base: [0.92, 0.92, 0.94], metal: 1, rough: 0.07 },
   carbon: { kind: 0, base: [0.03, 0.03, 0.035], metal: 0.5, rough: 0.28 },
   under: { kind: 0, base: [0.015, 0.015, 0.016], rough: 0.9 },
-  interior: { kind: 0, base: [0.045, 0.042, 0.04], rough: 0.78 },
-  seat: { kind: 0, base: [0.09, 0.05, 0.035], rough: 0.5, metal: 0.05 },
+  interior: { kind: 0, base: [0.045, 0.042, 0.04], rough: 0.78, noDirt: true },
+  seat: { kind: 0, base: [0.09, 0.05, 0.035], rough: 0.5, metal: 0.05, noDirt: true },
   lampF: { kind: 3, emis: [2.6, 2.6, 2.3] },
   lampR: { kind: 3, emis: [1.6, 0.05, 0.03] },
   lampA: { kind: 3, emis: [2.4, 1.1, 0.2] },
@@ -229,9 +229,9 @@ export const MATS = {
   rimDark: { kind: 0, base: [0.05, 0.05, 0.055], metal: 0.9, rough: 0.3 },
   disc: { kind: 0, base: [0.38, 0.38, 0.4], metal: 0.9, rough: 0.42 },
   caliper: { kind: 0, base: [0.75, 0.04, 0.03], rough: 0.35, metal: 0.2 },
-  engine: { kind: 0, base: [0.09, 0.09, 0.1], metal: 0.85, rough: 0.38 },
-  alu: { kind: 0, base: [0.6, 0.6, 0.62], metal: 1, rough: 0.35 },
-  cover: { kind: 0, base: [0.45, 0.02, 0.02], metal: 0.4, rough: 0.35 },
+  engine: { kind: 0, base: [0.09, 0.09, 0.1], metal: 0.85, rough: 0.38, noDirt: true },
+  alu: { kind: 0, base: [0.6, 0.6, 0.62], metal: 1, rough: 0.35, noDirt: true },
+  cover: { kind: 0, base: [0.45, 0.02, 0.02], metal: 0.4, rough: 0.35, noDirt: true },
   plate: { kind: 6, base: [1, 1, 1], rough: 0.5 },
 };
 export const MAT_ORDER = Object.keys(MATS);

@@ -1,4 +1,4 @@
-# Soils, soil physics and rock texture (pkg28, 2026-12-22)
+# Soils, soil physics and rock texture (pkg28; pkg29 changes at the end)
 
 Source: Alok's two labs (12 upgraded Bihar soils; 3 jungle / mountain soils) and his rock lab. Generator code and data tables are copied verbatim into `src/modules/soils/` (`bihar_data.js`, `jungle_data.js`, `bake.src.txt`, `rock.src.txt`).
 
@@ -11,7 +11,7 @@ Source: Alok's two labs (12 upgraded Bihar soils; 3 jungle / mountain soils) and
 - Jungle / Shivalik / Sukha Pahad have no grip or drag numbers in his lab. ASSUMED: grip = rootGrip (dry) down to 0.55 x rootGrip (soaked), drag 0.06 (dry) to 0.20 (soaked).
 - Wheel load scales the rut: (Fn / 3500)^0.7, kept between 0.55 and 1.5.
 - Stone impact (`queryStoneImpact`) is in the code but not wired to the car. Dig / dump / level / compact are simple versions (no tools in the game yet).
-- Tyre dust is kept small and thin so it does not hide the road.
+- Tyre dust, spray and mud: see "pkg29" below.
 
 ## Where each soil lies (map rules, Claude's)
 - Plain: khadar near big rivers, bhangar away from them, tal clay in the tal / chaur depressions, ploughed and paddy in fields.
@@ -26,3 +26,9 @@ Source: Alok's two labs (12 upgraded Bihar soils; 3 jungle / mountain soils) and
 - His rock texture on all boulders (baked in a worker), tinted by his five rock types. The type choice rule is Claude's. His normal map is not used.
 - Shapes and colliders are the engine's (collider made from the drawn mesh).
 - River stretches in or beside hills are packed: up to three rocks per 14 m cell near the player, 1,800 rocks at most. For a water engine: `bharat.boulders.list` holds every rock within 420 m (x, y, z, s); colliders exist within 80 m.
+
+## pkg29 (2026-12-22 .. 2027-01-01)
+- All land and river beds are dry (moisture 0.06) until a water / weather engine sets `bharat.T.wetness`.
+- Particles were redone at Alok's request (his words: Gemini had them wrong). Claude's numbers, per soil, in the `THROW` table of `modules/soil.js`: dust amount, hang time, grain throw; dry sand throws much spray and less dust. His soil physics (grip, drag, ruts) is unchanged.
+- The patch of soil with depth has a hanging skirt and blends into the land at its rim.
+

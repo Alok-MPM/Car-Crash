@@ -57,6 +57,13 @@ float terrH(vec2 w){
   float h00 = texelFetch(uTH, a, 0).r, h10 = texelFetch(uTH, ivec2(b.x, a.y), 0).r, h01 = texelFetch(uTH, ivec2(a.x, b.y), 0).r, h11 = texelFetch(uTH, b, 0).r;
   return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
 }
+// height of the big ground mesh (4 m cells, split from corner (0,0) to (1,1), like terrain.js builds it): the soft patch's rim lies exactly on it, so the two never part on a curve
+float chunkH(vec2 w){
+  vec2 q = w * 0.25, i = floor(q), f = q - i, o = i * 4.;
+  float a = terrH(o), d = terrH(o + vec2(4.));
+  if (f.y > f.x) { float c = terrH(o + vec2(0., 4.)); return a + (c - a) * f.y + (d - c) * f.x; }
+  float b = terrH(o + vec2(4., 0.)); return a + (b - a) * f.x + (d - b) * f.y;
+}
 `;
 export const VS_MAIN = /* glsl */ `#version 300 es
 layout(location=0) in vec3 aPos;
@@ -77,15 +84,18 @@ flat out float vTile;
 out vec4 vShadow;
 void main(){
   vec4 p = uModel * vec4(aPos, 1.);
+  float seam = 0.;
   if (uTerr > 0.5 && uSoilO.w > 0.5) {
     // terrain patch: a camera-following grid of the soft ground. Its heights come straight from the soil field, so a pit is a real hollow (silhouette, depth, wheels hide behind the rim)
     vec4 sv = textureLod(uSoil, (p.xz + uEyeXZ) / uSoilO.z, 0.);
-    float ef = 1. - smoothstep(0.8, 1., max(abs(aPos.x), abs(aPos.z)) / 17.9);
-    p.y += (sv.a * 0.2 - sv.r * 0.6) * ef;
-    if (uTO.w > 0.5) p.y += terrH(p.xz + uEyeXZ);                              // the patch lies on the real ground
+    float mm = max(abs(aPos.x), abs(aPos.z)), ef = 1. - smoothstep(0.8, 1., mm / 17.9);
+    seam = smoothstep(14., 17.6, mm);
+    p.y += (sv.a * 0.2 - sv.r * 0.6) * ef * (1. - seam);
+    if (uTO.w > 0.5) { vec2 wq = p.xz + uEyeXZ; p.y += seam > 0. ? mix(terrH(wq), chunkH(wq), seam) : terrH(wq); }   // the patch lies on the real ground; its rim on the big mesh
   }
   vec3 n = normalize(mat3(uModel) * aNrm);
-  if (uTerr > 0.5 && uSoilO.w > 0.5 && uTO.w > 0.5) { vec2 wq = p.xz + uEyeXZ; n = normalize(vec3(terrH(wq - vec2(0.5, 0.)) - terrH(wq + vec2(0.5, 0.)), 1., terrH(wq - vec2(0., 0.5)) - terrH(wq + vec2(0., 0.5)))); }
+  if (uTerr > 0.5 && uSoilO.w > 0.5 && uTO.w > 0.5) { vec2 wq = p.xz + uEyeXZ; float d = 0.5 + 3.5 * seam;
+    n = normalize(vec3(terrH(wq - vec2(d, 0.)) - terrH(wq + vec2(d, 0.)), 2. * d, terrH(wq - vec2(0., d)) - terrH(wq + vec2(0., d)))); }
   if (uSway > 0.) {
     // wind, all in the vertex shader. One gust per tree (phase from where the tree stands, so a gust travels through a row of trees), then three layers:
     //  1) the whole tree leans downwind, more with height (trunk, branches, leaves and fruit all get the same lean, nothing tears apart)
@@ -140,6 +150,9 @@ uniform float uShadowTexel, uShadowOn;
 uniform int uKind;
 uniform vec3 uBase, uEmis;
 uniform float uMetal, uRough, uCoat, uAlpha, uTexOn, uTexScale, uFlake;
+uniform vec4 uDirt, uDirtM;   // dry dust and wet mud on a car: colour, amount
+uniform vec2 uDirtH;          // the car's lowest point (local y) and 1 / its height
+uniform float uDirtK;         // 0 = this material stays clean (inside of the car)
 uniform float uPixA;
 uniform highp sampler2D uSoil;   // deformable soil field (toroidal, 0.125 m cells): R = dug depth, G = grass torn off, B = tyre compaction, A = loose spoil heap
 uniform vec4 uSoilO;       // window origin x, z (m), window size (m), 1 = on
@@ -315,7 +328,8 @@ void main(){
   if ((uTerr > 0.5 || uUnder > 0.5) && uTerrC.w > 0.5) {
     // the patch draws the deformable lawn; every flat ground sheet underneath (world, tarmac, lawn slabs) steps aside there, so a pit is never hidden by a sheet at y = 0
     vec2 axz = vPosRel.xz + uEyeXZ, dd = abs(axz - uTerrC.xy);
-    if (dd.x < uTerrC.z && dd.y < uTerrC.z) {
+    float lim = uTerr > 0.5 ? uTerrC.z + 0.3 : uTerrC.z;   // the big mesh stays under the patch's outer 25 cm, so no line of sky can open between them
+    if (dd.x < lim && dd.y < lim) {
       float mt = textureLod(uMeta, axz / uSoilO.z, 0.).r;
       if (uTerr > 0.5 ? mt < 0.5 : mt > 0.5) discard;
     }
@@ -764,6 +778,22 @@ void main(){
 
   // the inside of the ground: the terrain is a solid, not a sheet. Seen from below (a camera that ends up under a steep face, a car that is pushed through a crack) it is darker earth, never see-through.
   if (uKind == 7 && !front && uFlake > 3.5) { albedo *= 0.5; metal = 0.; rough = 1.; ao = 0.7; }      // (the ground's own colour, darker: the thin slivers of a ledge's far side seen at a grazing angle then blend in instead of drawing dark lines)
+  // soil on the car: dust lies thickest low down, at the back and on flat tops; mud hits as splashes from below
+  float grime = 0., muck = 0.;
+  if (uDirtK > 0.5 && uDirt.a + uDirtM.a > 0.004) {
+    float hy = clamp((vLocal.y - uDirtH.x) * uDirtH.y, 0., 1.);
+    float low = 1. - smoothstep(0.12, 0.62, hy), back = smoothstep(0.6, 2.4, vLocal.z);
+    float g1 = vn2(vec2(vLocal.z * 2.3 + vLocal.x * 3.1, vLocal.y * 4.7)), g2 = vn2(vLocal.xz * 11. + vLocal.y * 9.);
+    grime = clamp(uDirt.a * (0.28 + 0.22 * max(N.y, 0.) + 0.8 * low + 0.34 * back) * (0.45 + 0.85 * g1 + 0.25 * g2), 0., 0.92);
+    albedo = mix(albedo, uDirt.rgb * (0.82 + 0.36 * g2), grime); rough = mix(rough, 0.95, grime); metal *= 1. - grime; coat *= 1. - grime;
+    if (uDirtM.a > 0.004) {
+      float sp = vn2(vec2(vLocal.z + vLocal.x, vLocal.y * 1.6) * 6.5) * 0.65 + vn2(vLocal.zy * 23. + vLocal.x * 17.) * 0.35;
+      float cov = uDirtM.a * (0.1 + 0.8 * low + 0.28 * back);
+      muck = smoothstep(1. - cov - 0.04, 1. - cov + 0.04, sp);
+      albedo = mix(albedo, uDirtM.rgb * (0.8 + 0.4 * g2), muck); rough = mix(rough, 0.36, muck); metal *= 1. - muck; coat *= 1. - muck;
+    }
+    emis *= 1. - 0.6 * max(grime, muck);
+  }
   float NdV = max(dot(N, Vv), 1e-3);
   vec3 F0 = mix(vec3(0.04), albedo, metal);
   vec3 diffCol = albedo * (1. - metal);
@@ -832,6 +862,8 @@ void main(){
     float al = clamp(alpha + cf*(1.-alpha) + crack*0.85, 0., 1.);
     vec3 refl = cenv * (cf + 0.05) + uSunCol * sp2 * 3.;
     vec3 c = base * al * (amb * 0.8 + uSunCol * sunVis * 0.25) * (crack > 0. ? 1.5 : 0.) + refl * (1. + crack);
+    float gm = max(grime * 0.6, muck);
+    if (gm > 0.) { c = mix(c, albedo * (amb * 0.95 + uSunCol * sunVis * 0.9), gm); al = mix(al, 0.97, gm); }
     c = fogApply(c, dist, viewDir);
     outCol = vec4(finish(c), al);
     // premultiplied: color already mixes; scale by alpha
@@ -958,8 +990,9 @@ export const FS_PART = /* glsl */ `#version 300 es
 precision highp float;
 in vec2 vUv; in vec4 vCol; in vec2 vSeed; in float vDist;
 out vec4 outCol;
-uniform float uMode; // 0 smoke, 1 fire/glow(additive), 2 spark(streak), 3 solid chip
-uniform vec3 uLightCol;
+uniform float uMode; // 0 smoke, 1 fire/glow(additive), 2 spark(streak), 3 solid chip, 4 leaf, 5 bit of soil, 6 billow of soil dust, 7 spray of soil
+uniform vec3 uLightCol, uCamR, uCamU;
+uniform sampler2D uPuff;
 ${COMMON_ENV}
 void main(){
   vec2 p = vUv * 2. - 1.;
@@ -988,6 +1021,38 @@ void main(){
     a = step(r, 0.95) * vCol.a;
     float lit = 0.5 + 0.5 * max(dot(normalize(vec3(p, 0.7)), uSunDir), 0.);
     c = c * lit * (uSkyI * 0.5 + uSunCol.r * 0.5);
+    c = pow(c / (1. + c * 0.25), vec3(1./2.2));
+    outCol = vec4(c * a, a);
+  } else if (uMode > 5.5) {
+    // soil thrown up: lit by sun and sky like the ground it came from, never white
+    vec3 sky = mix(uSkyHor, uSkyTop, 0.5) * uSkyI;
+    vec3 sunS = vec3(dot(uSunDir, uCamR), dot(uSunDir, uCamU), dot(uSunDir, cross(uCamR, uCamU)));
+    if (uMode < 6.5) {
+      float cell = floor(fract(vSeed.x * 0.731) * 4.), flip = step(0.5, fract(vSeed.x * 3.17)) * 2. - 1.;
+      vec4 t = texture(uPuff, (vec2(flip > 0. ? vUv.x : 1. - vUv.x, vUv.y) + vec2(cell, 0.)) * vec2(0.25, 0.5));
+      a = t.r * vCol.a; if (a < 0.004) discard;
+      vec2 nq = (t.gb * 2. - 1.) * vec2(flip, 1.);
+      float cs = cos(vSeed.y), sn = sin(vSeed.y);
+      vec3 n = vec3(cs * nq.x - sn * nq.y, sn * nq.x + cs * nq.y, sqrt(max(1. - dot(nq, nq), 0.05)));
+      float up = sn * p.x + cs * p.y;
+      vec3 light = uSunCol * (0.34 + 0.72 * max(dot(n, sunS), 0.)) + sky * (0.42 + 0.18 * n.y) + uGroundCol * 0.25;
+      c *= light * (0.88 + 0.14 * smoothstep(-0.8, 0.7, up));
+    } else {
+      vec4 t = texture(uPuff, (vUv + vec2(floor(vSeed.x), 1.)) * vec2(0.25, 0.5));
+      a = smoothstep(0.08, 0.42, t.r) * vCol.a; if (a < 0.02) discard;
+      c *= uSunCol * (0.2 + 1.0 * t.g) + sky * 0.4;
+    }
+    float fg = 1. - exp(-vDist * uFogD);
+    outCol = vec4(finish(mix(c, uFogCol, clamp(fg, 0., 1.))) * a, a);
+  } else if (uMode > 4.5) {
+    // a bit of soil: a broken, uneven lump, lit on its sunny side
+    float an = atan(p.y, p.x);
+    float edge = 0.55 + 0.5 * vn2(vec2(an * 1.8 + vSeed.x * 3.1, vSeed.x * 7.7));
+    a = step(r, min(edge, 0.99)) * vCol.a;
+    float f1 = vn2(p * 2.4 + vSeed.x * 5.3), f2 = vn2(p * 5.5 + vSeed.x * 9.1);
+    vec3 nl = normalize(vec3(p + (vec2(f1, f2) - 0.5) * 1.1, 0.65));
+    float lit = 0.38 + 0.72 * max(dot(nl, uSunDir), 0.);
+    c = c * lit * (0.82 + 0.36 * f2) * (uSkyI * 0.55 + uSunCol.r * 0.55);
     c = pow(c / (1. + c * 0.25), vec3(1./2.2));
     outCol = vec4(c * a, a);
   } else {

@@ -21,7 +21,7 @@ import { clamp } from '../core/math.js';
 import { COVER } from '../engines/bharat/regions.js';
 
 const CELL = 0.125, BLK = 32, NB = 32, N = BLK * NB, WIN = N * CELL, BM = BLK * CELL;
-const PHALF = 18, PQ = 0.25, PY = 0.0045;
+const PHALF = 18, PQ = 0.25, PY = 0.0045, SKIRT = 1.5;
 const DIG = 0.6 / 255, MND = 0.2 / 255;
 const mod = (a, n) => ((a % n) + n) % n;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -83,11 +83,31 @@ function jungleDepth(biome, rootGrip, looseBoost, w, isSpin, isSkid) {
 const TYRE_R = 0.39, TYRE_W = 0.26;        // his jungle lab's test tyre
 
 const DEFCOL = [0.3, 0.22, 0.14];
+// WHAT EACH SOIL THROWS up from a tyre (the look of the particles only; grip, sinking and ruts are Alok's soil physics, untouched).
+//   dust: cloud amount when dry, hang: how long it stays, fall: heavy grains that drop fast (sand), grain / lump / stone: how much of each is flung and its size (gs / ls / ss, m),
+//   brittle: chance that a lump breaks on landing, sc: stone colour, litter: leaves off a jungle floor
+const THROW = {
+  khadar:        { dust: 1.0,  hang: 2.1, grain: 0.55, gs: 0.012, lump: 0.35, ls: 0.028, brittle: 0.9,  stone: 0,    ss: 0.03 },
+  bhangar:       { dust: 0.65, hang: 1.6, grain: 0.35, gs: 0.013, lump: 0.7,  ls: 0.038, brittle: 0.35, stone: 0.3,  ss: 0.022, sc: [0.36, 0.32, 0.24] },
+  ploughed:      { dust: 0.8,  hang: 1.7, grain: 0.5,  gs: 0.015, lump: 1.0,  ls: 0.046, brittle: 0.6,  stone: 0.02, ss: 0.025 },
+  paddy:         { dust: 0.3,  hang: 1.1, grain: 0.15, gs: 0.012, lump: 0.75, ls: 0.044, brittle: 0.15, stone: 0,    ss: 0.03 },
+  tal_clay:      { dust: 0.18, hang: 1.1, grain: 0.12, gs: 0.012, lump: 0.85, ls: 0.052, brittle: 0.08, stone: 0,    ss: 0.03 },
+  waterline_mud: { dust: 0.45, hang: 1.4, grain: 0.25, gs: 0.012, lump: 0.65, ls: 0.04,  brittle: 0.4,  stone: 0.05, ss: 0.025 },
+  ghat_path:     { dust: 0.75, hang: 1.6, grain: 0.45, gs: 0.012, lump: 0.18, ls: 0.025, brittle: 0.3,  stone: 0.45, ss: 0.024 },
+  river_bank:    { dust: 0.75, hang: 1.8, grain: 0.5,  gs: 0.013, lump: 0.55, ls: 0.038, brittle: 0.65, stone: 0.1,  ss: 0.025 },
+  dry_sand:      { dust: 0.62, hang: 0.9, fall: true, grain: 2.2, gs: 0.018, lump: 0,   ls: 0.02,  brittle: 1,    stone: 0.02, ss: 0.02 },
+  damp_sand:     { dust: 0.1,  hang: 0.7, grain: 1.1,  gs: 0.019, lump: 0.4,  ls: 0.03,  brittle: 0.95, stone: 0.04, ss: 0.022 },
+  flood_mud:     { dust: 0.65, hang: 1.7, grain: 0.3,  gs: 0.012, lump: 0.8,  ls: 0.04,  brittle: 0.55, stone: 0,    ss: 0.03 },
+  pebble_bed:    { dust: 0.16, hang: 0.8, grain: 0.55, gs: 0.02,  lump: 0,    ls: 0.02,  brittle: 1,    stone: 1.25, ss: 0.036 },
+  jungle:        { dust: 0.1,  hang: 1.0, grain: 0.15, gs: 0.012, lump: 0.9,  ls: 0.03,  brittle: 0.5,  stone: 0.03, ss: 0.024, litter: 0.7 },
+  shivalik:      { dust: 0.55, hang: 1.5, grain: 0.45, gs: 0.014, lump: 0.55, ls: 0.036, brittle: 0.6,  stone: 0.55, ss: 0.03 },
+  sukha_pahad:   { dust: 0.95, hang: 1.9, grain: 0.9,  gs: 0.015, lump: 0.15, ls: 0.03,  brittle: 0.8,  stone: 0.8,  ss: 0.03 },
+};
 const ZERO = { grip: 0.8, drag: 0.07, stick: 0, maxCarSinkM: 0.01, maxFootSinkM: 0.004, reposeDeg: 38, densityKgM3: 1500, bearingKpa: 150 };
 
 class AlokSoil {
   constructor() {
-    this.name = 'Alok soil physics'; this.version = 'pkg28'; this.ext = 0.6;
+    this.name = 'Alok soil physics'; this.version = 'pkg29'; this.ext = 0.6;
     this.host = null; this.r = null; this.gl = null; this.world = null; this.fx = null; this.T = null; this.win = null; this.legacy = null; this.isHard = () => false;
     this.set = null; this.P = []; this.defId = 0;
     this.data = new Uint8Array(N * N * 4);
@@ -129,12 +149,20 @@ class AlokSoil {
   update() {}
   grow(dt) { this.clock += dt; }
   _makePatch() {
-    const n = Math.round(2 * PHALF / PQ), v = n + 1, pos = new Float32Array(v * v * 3), nrm = new Float32Array(v * v * 3), col = new Float32Array(v * v * 3).fill(1), uv = new Float32Array(v * v * 2), idx = new Uint32Array(n * n * 6);
+    const n = Math.round(2 * PHALF / PQ), v = n + 1, V = v * v, SK = 4 * v, pos = new Float32Array((V + SK) * 3), nrm = new Float32Array((V + SK) * 3), col = new Float32Array((V + SK) * 3).fill(1), uv = new Float32Array((V + SK) * 2), idx = new Uint32Array(n * n * 6 + 4 * n * 12);
     for (let j = 0; j < v; j++) for (let i = 0; i < v; i++) { const k = j * v + i; pos[k * 3] = -PHALF + i * PQ; pos[k * 3 + 2] = -PHALF + j * PQ; nrm[k * 3 + 1] = 1; uv[k * 2] = i * PQ; uv[k * 2 + 1] = j * PQ; }
     let o = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const a = j * v + i, b = a + 1, c = a + v, d = c + 1; idx[o++] = a; idx[o++] = c; idx[o++] = d; idx[o++] = a; idx[o++] = d; idx[o++] = b; }
+    // a hanging rim round the patch (both faces): should the big mesh under its edge be lower for a moment (still streaming), soil is seen there, never the sky through a slit
+    let k = V;
+    for (const [i0, j0, di, dj] of [[0, 0, 1, 0], [0, n, 1, 0], [0, 0, 0, 1], [n, 0, 0, 1]]) {
+      const base = k;
+      for (let q = 0; q < v; q++, k++) { const s = (j0 + dj * q) * v + i0 + di * q; pos[k * 3] = pos[s * 3]; pos[k * 3 + 1] = -SKIRT; pos[k * 3 + 2] = pos[s * 3 + 2]; nrm[k * 3 + 1] = 1; uv[k * 2] = uv[s * 2]; uv[k * 2 + 1] = uv[s * 2 + 1]; }
+      for (let q = 0; q < n; q++) { const a = (j0 + dj * q) * v + i0 + di * q, b = (j0 + dj * (q + 1)) * v + i0 + di * (q + 1), a2 = base + q, b2 = a2 + 1; for (const t of [a, b, a2, b, b2, a2, a, a2, b, b, a2, b2]) idx[o++] = t; }
+    }
     // flake 2 = bare soil: a rut shows the soil's colour at once (there is no turf to tear any more)
     const mat = { kind: 7, flake: 2, base: [0.11, 0.1, 0.07], texScale: 1, poly: 1, terr: true };
+    this.mat = mat; this.matIn = { ...mat, doubleSided: true };                     // double-sided only while the camera is under the surface (as the big mesh does)
     const m = this.r.createMesh({ pos, nrm, col, uv, idx }, { groups: [{ start: 0, count: idx.length, mat }], radius: 30 });
     m.brad = 1e6;
     return m;
@@ -152,12 +180,17 @@ class AlokSoil {
     const W = this.win;
     this._patchOn = !W || W.on;
     const pc = this.patch; let cx = e[0] + fx * 6, cz = e[2] + fz * 6;
-    if (W && W.on) { const lim = W.size / 2 - PHALF - 2, mx = W.ox + W.size / 2, mz = W.oz + W.size / 2; cx = clamp(cx, mx - lim, mx + lim); cz = clamp(cz, mz - lim, mz + lim); }
+    if (W && W.on) { const lim = W.size / 2 - PHALF - 5, mx = W.ox + W.size / 2, mz = W.oz + W.size / 2; cx = clamp(cx, mx - lim, mx + lim); cz = clamp(cz, mz - lim, mz + lim); }
     pc.cx = Math.round(cx / PQ) * PQ; pc.cz = Math.round(cz / PQ) * PQ;
     this.patchModel[12] = pc.cx; this.patchModel[13] = PY; this.patchModel[14] = pc.cz;
     return { tex: this.tex, meta: this.meta, ox: this.bx0 * BM, oz: this.bz0 * BM, size: WIN, patch: this._patchOn ? pc : null };
   }
-  draw(r) { if (this._patchOn) r.add(this.patchMesh, this.patchModel, { cast: false }); }
+  draw(r) {
+    if (!this._patchOn) return;
+    const e = r.eye, T = this.T;
+    if (e && T && T.h) this.patchMesh.groups[0].mat = e[1] < T.h(e[0], e[2]) + 0.8 ? this.matIn : this.mat;
+    r.add(this.patchMesh, this.patchModel, { cast: false });
+  }
   _recentre(bx0, bz0) {
     this.bx0 = bx0; this.bz0 = bz0;
     for (let sz = 0; sz < NB; sz++) for (let sx = 0; sx < NB; sx++) {
@@ -329,7 +362,7 @@ class AlokSoil {
       this._deposit(x + ux * back, z + uz * back, 0.3, vol * 1.0);
       this._relax(x + ux * back, z + uz * back, 0.7, sf.repose, 2);
     }
-    this._fx(w, x, gy, fx, fz, lx, lz, hw, vs, spd, slip, sf, dt, player, body, vol > 1e-5);
+    this._fx(w, x, gy, hw, pxv, pzv, vs, spd, sf, dt, player, body);
   }
   // his stampVehicleOrFoot (the stone shield is left out, see LIMITS): equilibrium rut, shoulder berm, shoved pile
   _stampBihar(wx, wz, dirX, dirZ, radiusM, target, bermScale, tilthAdd) {
@@ -432,31 +465,62 @@ class AlokSoil {
       this._mark(i, j);
     }
   }
-  // dust (dry soil: his dustDry) and flicked mud (wet soil: his sprayWet) in the soil's own colour
-  _fx(w, x, gy, fx, fz, lx, lz, hw, vs, spd, slip, sf, dt, player, body, dug) {
-    const fxs = this.fx; if (!fxs) return;
-    const bv = body.v, k = player ? 1 : 0.5, m = sf.m, dryF = 1 - clamp((m - 0.08) / 0.42, 0, 1), sfk = Math.min(1, spd / 2.2);
-    const col = (this.set && this.set.mean ? this.set.mean(sf.id) : null) || DEFCOL;
-    const dust = sf.dust * Math.pow(dryF, 1.35) * (sfk + slip * 0.7), mud = m > 0.48 ? Math.min(1.6, ((m - 0.48) / 0.42) * (sfk * 1.15 + slip * 0.95) * sf.spray * 1.7) : 0;
-    if (fxs.ps && fxs.ps.length < 1700) {
-      if (dust > 0.08 && spd > 2.5) {
-        // small, short-lived, thin puffs: the chase camera drives straight through this trail, so it must never wall off the view
-        let nd = Math.min(1.2, dust) * Math.min(1, spd / 14) * (0.4 + 0.6 * Math.min(1, vs / 6)) * dt * 60 * k * 0.28; nd = (nd | 0) + (Math.random() < nd % 1 ? 1 : 0);
-        const dc = [Math.min(0.9, col[0] * 1.3 + 0.03), Math.min(0.9, col[1] * 1.3 + 0.03), Math.min(0.9, col[2] * 1.3 + 0.03)];
-        for (let q = 0; q < nd; q++) fxs.add({ m: 0, p: [x + (Math.random() - 0.5) * hw, gy + 0.12, z0(w) + (Math.random() - 0.5) * 0.2], v: [bv[0] * 0.04 + (Math.random() - 0.5) * 0.8, 0.3 + Math.random() * 0.6, bv[2] * 0.04 + (Math.random() - 0.5) * 0.8], s: 0.2 + Math.min(1, dust) * 0.2, g: 0.55 + Math.random() * 0.3, life: 0.6 + Math.random() * 0.5, t: 0, c: dc, a: 0.11, drag: 1.4, up: 0.5, seed: Math.random() * 10, rot: Math.random() * 6, rv: Math.random() - 0.5 });
+  // WHAT COMES OFF A TYRE, in the soil's own colour. Dry soil: dust only (no white smoke on soil): a soft cloud that billows big in a hard drift or burnout, a low trail in ordinary driving that hangs and
+  // settles slowly, and close behind the tyre the dense spray of grains, lumps and stones. Sand: much spray that drops fast, only a thin cloud. The wetter the ground, the less dust and the more mud.
+  _fx(w, x, gy, hw, pxv, pzv, vs, spd, sf, dt, player, body) {
+    const fxs = this.fx; if (!fxs || !fxs.ps || (vs < 1 && spd < 2)) return;
+    const z = w.contact[2], e = this.P[sf.id] || this.P[this.defId], T = THROW[e.key] || THROW.bhangar;
+    const dry = 1 - smoothstep(0.10, 0.40, sf.m), wet = smoothstep(0.22, 0.66, sf.m);
+    const power = smoothstep(0.6, 5.5, vs), heavy = smoothstep(4, 15, vs);
+    const roll = Math.min(1, spd / 14), cruise = smoothstep(2, 22, spd), loose = Math.sqrt(e.looseBoost || 1), rear = !w.front;
+    const k = (player ? 1 : 0.35) * (0.45 + 0.55 * (fxs.quality ?? 1)) * dt * clamp(0.6 + 0.4 * (w.Fn || 3500) / 3500, 0.6, 1.3) * loose;
+    const count = (rate) => { const n = rate * k; return (n | 0) + (Math.random() < n % 1 ? 1 : 0); };
+    const ux = pxv / (vs || 1), uz = pzv / (vs || 1), se = Math.min(vs, 28), depth = this.stateAt(x, z)[0];
+    const at = () => { const side = (Math.random() - 0.5) * hw * 1.9, back = Math.random() * 0.24; return [x + ux * back - uz * side, gy + 0.05, z + uz * back + ux * side]; };
+    const fling = (lo, hi, el0, el1) => { const sp = se * (lo + (hi - lo) * Math.random()), up = el0 + (el1 - el0) * Math.random(), side = (Math.random() - 0.5) * sp * 0.45; return [ux * sp - uz * side, Math.min(6, sp * up) + 0.35, uz * sp + ux * side]; };
+    const tint = (q) => { const c = this._layerCol(sf.id, depth + Math.random() * 0.03, Math.random()), d = q * (1 - 0.45 * wet); return [c[0] * d, c[1] * d, c[2] * d]; };
+    const mean = (this.set && this.set.mean ? this.set.mean(sf.id) : null) || DEFCOL;
+    const amount = T.dust * (0.55 + 0.45 * sf.dust) * dry * Math.sqrt(dry);
+    this._dirty(body, mean, dry, wet, T, spd, power, dt);
+    if (amount > 0.02 && fxs.billow) {
+      const room = clamp((fxs.dustCap - fxs.nDust) / (fxs.dustCap * 0.4), 0.06, 1), some = 0.4 + 0.6 * Math.min(1, amount);
+      const bx = body.v[0], bz = body.v[2], settle = T.fall ? 0.4 : 0.05;
+      const shade = () => { const g = (0.9 + Math.random() * 0.22) * (T.fall ? 0.86 : 1); return [Math.min(1, mean[0] * 1.3 * g + 0.018), Math.min(1, mean[1] * 1.3 * g + 0.015), Math.min(1, mean[2] * 1.3 * g + 0.012)]; };
+      const trail = () => { const p = at(), b = Math.random() * Math.min(0.9, spd * 0.035); p[0] -= bx / (spd || 1) * b; p[2] -= bz / (spd || 1) * b; return p; };
+      for (let n = count((spd * (rear ? 0.5 : 0.17) * smoothstep(2, 9, spd) + power * (rear ? 15 : 8)) * some * room); n > 0; n--) {
+        const p = trail(), s0 = 0.24 + 0.22 * power + Math.random() * 0.1, s1 = s0 + 0.45 + 0.6 * cruise + (0.9 + 0.9 * Math.random()) * heavy * Math.min(1, 0.4 + amount) + 0.3 * Math.random();
+        p[1] = gy + s0 * 0.7;
+        fxs.billow(p, [pxv * 0.2 * power + bx * 0.13 + (Math.random() - 0.5) * (1.2 + 2 * heavy), 0.15 + Math.random() * (0.35 + 0.5 * cruise + 2.3 * heavy), pzv * 0.2 * power + bz * 0.13 + (Math.random() - 0.5) * (1.2 + 2 * heavy)],
+          s0, s1, shade(), (0.17 + 0.15 * power + 0.08 * heavy) * Math.min(1.15, 0.3 + amount) * (T.fall ? 1.3 : 1), (1.5 + T.hang * 1.6 + 1.6 * heavy) * (0.7 + 0.6 * Math.random()), settle, gy);
       }
-      if (mud > 0.08 && spd > 2) {
-        let nm = Math.min(3, mud * 1.3 * Math.min(1, vs / 3 + 0.25) * dt * 60 * k * 0.5); nm = (nm | 0) + (Math.random() < nm % 1 ? 1 : 0);
-        const mc = this._layerCol(sf.id, 0.02, Math.random()).map((v) => v * 0.55);
-        for (let q = 0; q < nm; q++) fxs.clod([x + (Math.random() - 0.5) * hw * 1.4, gy + 0.08, z0(w) + (Math.random() - 0.5) * 0.2], [bv[0] * 0.5 - fx * (1 + Math.random() * Math.min(4, spd * 0.18)) + (Math.random() - 0.5) * 1.4, 1.2 + Math.random() * Math.min(3.5, 0.1 * spd + 0.8), bv[2] * 0.5 - fz * (1 + Math.random() * Math.min(4, spd * 0.18)) + (Math.random() - 0.5) * 1.4], mc);
+      for (let n = count((power * (rear ? 20 : 12) + cruise * (rear ? 4 : 1.5)) * some * room); n > 0; n--) {
+        const p = at(), c = shade(), s0 = 0.13 + Math.random() * 0.07;
+        p[1] = gy + s0 * 0.6;
+        fxs.billow(p, [pxv * (0.22 + 0.18 * Math.random()) + bx * 0.22 + (Math.random() - 0.5) * 1.1, 0.25 + Math.random() * (0.4 + power), pzv * (0.22 + 0.18 * Math.random()) + bz * 0.22 + (Math.random() - 0.5) * 1.1],
+          s0, s0 + 0.24 + 0.4 * power, [c[0] * 0.82, c[1] * 0.82, c[2] * 0.82], (0.34 + 0.3 * power) * Math.min(1, 0.35 + amount), 0.45 + 0.5 * Math.random(), settle * 3, gy);
       }
     }
-    // thrown clods when a wheel spins (a wet or dug soil only): the colour of the stratum it came from
-    if (vs > 1.2 && fxs.ps && fxs.ps.length < 1900 && (dug || m > 0.3)) {
-      let n = Math.min(4, vs * 0.08 * dt * 60 * k * (dug ? 1.4 : 0.6)); n = (n | 0) + (Math.random() < n % 1 ? 1 : 0);
-      const ux = -fx, uz = -fz;
-      for (let q = 0; q < n; q++) { const sp = 0.8 + Math.random() * 0.22 * vs; fxs.clod([x + (Math.random() - 0.5) * hw * 1.6, gy + 0.06, w.contact[2] + (Math.random() - 0.5) * 0.2], [bv[0] * 0.6 + ux * sp + (Math.random() - 0.5) * 1.8, 1.6 + Math.random() * Math.min(5.5, 0.2 * vs + 1), bv[2] * 0.6 + uz * sp + (Math.random() - 0.5) * 1.8], this._layerCol(sf.id, this.stateAt(x, w.contact[2])[0] + Math.random() * 0.03, Math.random())); }
+    if (fxs.ps.length < 1400 && fxs.spray) {
+      for (let n = count(power * (T.grain * (rear ? 32 : 22) * (T.fall ? 1.6 : 1) + 5) * (1 - 0.85 * wet)); n > 0; n--) fxs.spray(at(), fling(0.2, 0.68, 0.2, 1.05), (0.08 + Math.random() * 0.11) * (T.fall ? 1.8 : 1), tint(T.fall ? 0.62 + Math.random() * 0.45 : 0.75 + Math.random() * 0.5), 0.3 + Math.random() * 0.45, gy, Math.random() < 0.5 ? 0 : 1);
+      if (T.fall) for (let n = count(cruise * (rear ? 9 : 4) * (1 - wet)); n > 0; n--) fxs.spray(at(), [body.v[0] * 0.22 + (Math.random() - 0.5) * 1.6, 0.7 + Math.random() * 1.5, body.v[2] * 0.22 + (Math.random() - 0.5) * 1.6], 0.07 + Math.random() * 0.09, tint(1), 0.3 + Math.random() * 0.3, gy, Math.random() < 0.5 ? 0 : 1);
+      for (let n = count(power * (T.lump * 20 + T.stone * 7) * (1 - wet) + wet * (power * 34 + roll * 7)); n > 0; n--) fxs.spray(at(), fling(0.14, 0.52, 0.25, 1.1), 0.09 + Math.random() * 0.12, tint(wet > 0.3 ? 0.55 : 0.85), 0.4 + Math.random() * 0.5, gy, Math.random() < 0.5 ? 2 : 3);
     }
+    if (fxs.ps.length < 1500 && fxs.soilBit) {
+      for (let n = fxs.ps.length < 1100 ? count(T.grain * (1 - 0.7 * wet) * 110 * power) : 0; n > 0; n--) fxs.soilBit(0, at(), fling(0.22, 0.78, 0.18, 1.05), tint(0.62 + Math.random() * 0.55), T.gs * (1 + Math.random() * 1.2), gy);
+      for (let n = count((T.lump * (1 - wet) + 1.2 * sf.spray * wet) * (30 * power + 2.5 * wet * roll)); n > 0; n--) { const u = Math.random(); fxs.soilBit(1, at(), fling(0.15, 0.55, 0.22, 1.1), tint(0.85), T.ls * (0.55 + 1.2 * u * u), gy, T.brittle * (1 - wet), wet > 0.3); }
+      for (let n = count(T.stone * (17 * power + 1.2 * roll)); n > 0; n--) { const u = Math.random(), g = 0.75 + Math.random() * 0.5, c = T.sc || tint(1), m = T.sc ? 0 : 0.5; fxs.soilBit(2, at(), fling(0.15, 0.6, 0.12, 0.75), [lerp(c[0], 0.2, m) * g, lerp(c[1], 0.185, m) * g, lerp(c[2], 0.165, m) * g], T.ss * (0.6 + 1.1 * u * u), gy); }
+      if (T.litter) for (let n = count(T.litter * (11 * power + 1.5 * roll)); n > 0; n--) { const g = 0.7 + Math.random() * 0.8; fxs.leaf(at(), fling(0.08, 0.3, 0.3, 1.2), [0.12 * g, 0.066 * g, 0.022 * g]); }
+    }
+  }
+  // the car gathers the soil it drives in: a film of dry dust, or splashes of mud when the ground is wet (kept on the car body; a repaired / new car is clean)
+  _dirty(body, col, dry, wet, T, spd, power, dt) {
+    if (!body) return;
+    const D = body.dirt || (body.dirt = { d: 0, m: 0, c: [col[0] * 1.25, col[1] * 1.25, col[2] * 1.25], mc: [col[0] * 0.5, col[1] * 0.5, col[2] * 0.5] });
+    const v = Math.min(spd, 40) / 10;
+    const ad = dt * dry * (0.35 + 0.65 * T.dust) * (0.0007 * v + 0.005 * power);
+    if (ad > 0) { const f = ad / (D.d * 0.3 + ad); for (let i = 0; i < 3; i++) D.c[i] = lerp(D.c[i], Math.min(1, col[i] * 1.25 + 0.012), f); D.d = Math.min(1, D.d + ad * (1 - D.d * 0.55)); }
+    const am = dt * wet * (0.003 * v + 0.018 * power);
+    if (am > 0) { const f = am / (D.m * 0.3 + am); for (let i = 0; i < 3; i++) D.mc[i] = lerp(D.mc[i], col[i] * 0.5, f); D.m = Math.min(1, D.m + am * (1 - D.m * 0.5)); }
   }
   // the colour (linear) of the stratum at depth dep (m) of soil id, his layers, a little lighter or darker clod by clod
   _layerCol(id, dep, k) {
@@ -498,6 +562,5 @@ class AlokSoil {
   level(x, z, r, targetHeight) { const d = this.data, i0 = Math.floor((x - r) / CELL), i1 = Math.floor((x + r) / CELL), j0 = Math.floor((z - r) / CELL), j1 = Math.floor((z + r) / CELL); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const o = this._off(i, j); if (o < 0) continue; if (Math.hypot((i + 0.5) * CELL - x, (j + 0.5) * CELL - z) > r) continue; const h = d[o + 3] * MND - d[o] * DIG; if (h > targetHeight) d[o + 3] = Math.max(0, d[o + 3] - Math.round((h - targetHeight) / MND)); else d[o] = Math.max(0, d[o] - Math.round((targetHeight - h) / DIG)); this._mark(i, j); } }
   compact(x, z, r) { const d = this.data, i0 = Math.floor((x - r) / CELL), i1 = Math.floor((x + r) / CELL), j0 = Math.floor((z - r) / CELL), j1 = Math.floor((z + r) / CELL); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const o = this._off(i, j); if (o < 0) continue; d[o + 2] = 255; d[o + 1] = 0; this._mark(i, j); } }
 }
-const z0 = (w) => w.contact[2];
 export { queryStoneImpact };
 export default new AlokSoil();

@@ -4,13 +4,16 @@
 //   Placement (deterministic in the global pixel grid, so the same rock stands in the same place after a re-centre and when you come back):
 //     - height: none on the plain; they begin on the low hills (above ~250 m, rare) and thicken toward the high country (thick from ~2000 m), bigger with height;
 //     - steepness: more of them on steep ground (rock fall / scree below the cliffs), fewer on the gentle slopes;
-//     - river beds above ~120 m, and every river stretch that runs in or beside hills: rocks in and beside the channel, smaller ones (water-worn), packed thick on the mountain side (up to three in a cell),
+//     - river beds above ~120 m, and every river stretch that runs in or beside hills: rocks in and beside the channel, packed thick on the mountain side (up to three in a cell),
 //       none on a built-up site (platform / road stamp).
-//     - every rock is sunk into the ground: its underside lies a little under the LOWEST ground of its footprint, so on a steep slope it never hangs in the air on the downhill side.
+//     - sizes by place (Alok, 2026-12-22): a FLANK holds only small and medium rocks, lying with the slope and half buried; the big ones are in river beds and on the tops; here and there one or two big
+//       blocks sit on a steep flank with rubble below them, looking ready to slide.
+//     - no rock hangs in the air: an upright rock goes a little under the LOWEST ground of its footprint; a rock on a flank is tipped with the slope and sunk until the whole of its lower half is in the ground.
 //   Window: cells of about 14 m round the player (420 m), rebuilt in slices of a few ms when the player has moved 150 m (never in one frame).
 //   PHYSICS = THE DRAWN ROCK. Every rock of 0.7 m and up within 80 m of the player gets fixed boxes made FROM ITS OWN MESH: a stepped copy of the drawn stone, in a grid of 2, 4, 7 or 12 cells by size (the box tops follow the middle of the surface: on a flank the step is as often above the stone as below it). So nothing hangs in the air and nothing passes through the rock. Bodies are kept per rock (added when the player comes within 80 m, removed beyond 100 m), never torn down and rebuilt together.
 import { Body, GROUP } from '../../core/physics.js';
 
+const SLOPE = 0.4, SB = 44;      // steeper than this (rise / run) is a flank; side of a 'slide block' in cells (about 600 m)
 const R = 420, CELL = 0.4, MOVE = 150, MAXN = 1800, PHYS_R = 80, PHYS_OUT = 100, PHYS_MIN = 0.7, MAXB = 220, MAXBOX = 2400, BUDGET_MS = 3, EMBED = 0.12;
 const sstep = (a, b, x) => { const t = x < a ? 0 : x > b ? 1 : (x - a) / (b - a); return t * t * (3 - 2 * t); };
 const hash = (a, b, s) => { let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263) + Math.imul(s | 0, 2147483647)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
@@ -88,6 +91,11 @@ export function analyse(V) {
   return { x0, x1, y0, y1, z0, z1, tb, boxes: LEVELS.map(cols) };
 }
 
+// rotation matrix (row major) of a quaternion [x, y, z, w]
+function rotation([x, y, z, w]) {
+  return [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+}
+
 export class Boulders {
   // T: Terrain, r: renderer, world: physics world
   constructor({ T, r, world }) {
@@ -95,7 +103,7 @@ export class Boulders {
     this.mat = { kind: 0, base: [1, 1, 1], rough: 0.96, texScale: 1 };
     this.colour = null;                                                                                              // skin colour rule: (rock) => [r, g, b] (default below)
     this.mesh = null; this.model = new Float32Array(16); this.model[0] = this.model[5] = this.model[10] = this.model[15] = 1;
-    this.bmap = new Map(); this.hills = new Map(); this.job = null; this.center = null; this.key = ''; this.list = null;
+    this.bmap = new Map(); this.hills = new Map(); this.slides = new Map(); this.job = null; this.center = null; this.key = ''; this.list = null;
     this.stats = { n: 0, bodies: 0, boxes: 0, ms: 0, builds: 0 };
     this.V = null; this.A = null; this.setSkin({});
   }
@@ -135,7 +143,7 @@ export class Boulders {
     if (e < 250 && !(wet && (e > 120 || hill > 0.02))) return null;                                                // the open plain: silt and sand, no boulders
     const hx = T.h(x + 5, z), hxm = T.h(x - 5, z), hz = T.h(x, z + 5), hzm = T.h(x, z - 5);
     const slope = Math.hypot(hx - hxm, hz - hzm) / 10, steep = sstep(0.35, 1.3, slope), alt = sstep(700, 3000, e);
-    let p = 0.012 * sstep(250, 700, e) + alt * (0.08 + 0.5 * steep);
+    let p = (0.012 * sstep(250, 700, e) + alt * (0.07 + 0.25 * steep)) * (slope > 1.4 ? 0.35 : 1);          // a cliff face holds little
     let sz = 0.9 + 1.8 * alt + 1.2 * steep, river = 0;
     let n = 1;
     if (wet) {
@@ -170,6 +178,7 @@ export class Boulders {
       if (dn && dn.n > 1 && Math.hypot(((ci + 0.5) * CELL - T.gx0) * T.sx - J.pl[0], ((cj + 0.5) * CELL - T.gy0) * T.sz - J.pl[1]) < 260) for (let k = 1; k < dn.n; k++) this._place(J, ci, cj, k, dn);
     }
     if (J.i < J.n) return;
+    this._slides(J);
     this.job = null; this.center = J.pl; this.key = J.key;
     this._build(J.list);
   }
@@ -184,16 +193,89 @@ export class Boulders {
     const y = T.h(x, z), e = T.E0 + y;
     if (e < 45) return null;
     const rv = e < 1800 ? T.rivers.eval(x, z) : null, dn = cellRules ? (rv && rv.k > 0.25 ? cellRules : null) : this._density(x, z, e, rv);
-    if (!dn || h0 > dn.p) return dn;
-    const u = hash(ci, cj, o + 4), size = Math.min(16, dn.sz * (0.35 + 5.5 * u * u * u * u) * (0.7 + 0.6 * hash(ci, cj, o + 5)));
-    const v = (hash(ci, cj, o + 7) * this.V.length) | 0, yaw = hash(ci, cj, o + 6) * 6.283;
-    // sunk into the ground: the underside goes a little under the LOWEST ground of the footprint (8 points round the rock), so no rock hangs in the air on the downhill side
-    const A = this.A[v], ext = 0.7 * size * Math.max(A.x1, -A.x0, A.z1, -A.z0);
-    let low = y;
-    for (let q = 0; q < 8; q++) { const an = q * 0.7854, hq = T.h(x + Math.cos(an) * ext, z + Math.sin(an) * ext); if (hq < low) low = hq; }
-    const sy = size * 0.9, yo = low - A.y0 * sy - EMBED * size;
-    J.list.push({ id: (ci * 1000003 + cj) * 4 + k, x, y: yo, z, ground: y, d, s: size, yaw, v, t: hash(ci, cj, o + 10), e, river: dn.river });
+    if (!dn || h0 > dn.p * 2) return dn;
+    // what kind of place: river bed, top of a rise, flank, or gentle ground
+    const g = this._grad(x, z);
+    let kind = 'gentle';
+    if (rv && rv.k > 0.25) kind = 'bed';
+    else if (g.slope < 0.6 && y - (T.h(x + 45, z) + T.h(x - 45, z) + T.h(x, z + 45) + T.h(x, z - 45)) / 4 > 5) kind = 'top';
+    else if (g.slope > SLOPE) kind = 'slope';
+    if (h0 > dn.p * (kind === 'top' ? 2 : 1)) return dn;
+    const u = hash(ci, cj, o + 4), j = 0.7 + 0.6 * hash(ci, cj, o + 5);
+    const size = kind === 'bed' ? Math.min(16, dn.sz * (0.35 + 5.5 * u * u * u * u) * j)
+      : kind === 'top' ? Math.min(7, Math.max(dn.sz, 1.2) * (0.5 + 4 * u * u * u) * j)
+        : kind === 'slope' ? Math.min(1.6, (0.3 + 1.15 * u * u * u) * j)
+          : Math.min(2.4, dn.sz * (0.35 + 2 * u * u * u * u) * j);
+    const rock = { id: (ci * 1000003 + cj) * 4 + k, x, y, z, ground: y, d, s: size, f: 0.9, q: null, v: (hash(ci, cj, o + 7) * this.V.length) | 0, t: hash(ci, cj, o + 10), e, river: dn.river };
+    const yaw = hash(ci, cj, o + 6) * 6.283;
+    if (kind === 'slope') { rock.f = 0.6; this._lean(rock, g, yaw, 1); } else this._stand(rock, yaw);
+    J.list.push(rock);
     return dn;
+  }
+  _grad(x, z) {
+    const T = this.T, gx = (T.h(x + 3, z) - T.h(x - 3, z)) / 6, gz = (T.h(x, z + 3) - T.h(x, z - 3)) / 6;
+    return { gx, gz, slope: Math.hypot(gx, gz) };
+  }
+  // upright, the underside a little under the LOWEST ground of the footprint (8 points round the rock)
+  _stand(b, yaw) {
+    const T = this.T, A = this.A[b.v], ext = 0.7 * b.s * Math.max(A.x1, -A.x0, A.z1, -A.z0);
+    let low = b.ground;
+    for (let q = 0; q < 8; q++) { const an = q * 0.7854, hq = T.h(b.x + Math.cos(an) * ext, b.z + Math.sin(an) * ext); if (hq < low) low = hq; }
+    b.q = [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)];
+    b.y = low - A.y0 * b.s * b.f - EMBED * b.s;
+  }
+  // tipped with the slope (lean 1 = lies flat on it), then sunk until every drawn point of its lower half is inside the ground
+  _lean(b, g, yaw, lean) {
+    const l = Math.hypot(g.gx, g.gz), a = Math.atan(l) * lean, sa = Math.sin(a / 2), ax = l > 1e-6 ? -g.gz / l * sa : 0, az = l > 1e-6 ? g.gx / l * sa : 0, aw = Math.cos(a / 2);
+    const sy = Math.sin(yaw / 2), cy = Math.cos(yaw / 2);
+    b.q = [ax * cy - az * sy, aw * sy, ax * sy + az * cy, aw * cy];                                                // tilt (x, 0, z, w) times yaw (0, y, 0, w)
+    const V = this.V[b.v], M = rotation(b.q);
+    let over = 0;
+    for (const p of V.P) {
+      if (p[1] > 0.02) continue;
+      const lx = p[0] * b.s, ly = p[1] * b.s * b.f, lz = p[2] * b.s;
+      const h = this.T.h(b.x + M[0] * lx + M[1] * ly + M[2] * lz, b.z + M[6] * lx + M[7] * ly + M[8] * lz), over1 = b.ground + M[3] * lx + M[4] * ly + M[5] * lz - h;
+      if (over1 > over) over = over1;
+    }
+    b.y = b.ground - over - 0.04 * b.s;
+  }
+  // one or two big blocks per steep 600 m block, perched on the flank with small rubble down the fall line below them: they look ready to go
+  _slides(J) {
+    const T = this.T, x0 = Math.floor((J.cx - J.rc) / SB), x1 = Math.floor((J.cx + J.rc) / SB), y0 = Math.floor((J.cy - J.rc) / SB), y1 = Math.floor((J.cy + J.rc) / SB);
+    for (let bj = y0; bj <= y1; bj++) for (let bi = x0; bi <= x1; bi++) {
+      const key = bi * 131072 + bj;
+      let got = this.slides.get(key);
+      if (got === undefined) {
+        got = [];
+        const want = hash(bi, bj, 901) < 0.5 ? 1 : 2;
+        for (let t = 0; t < 14 && got.length < want; t++) {
+          const px = (bi + hash(bi, bj, 910 + t)) * SB * CELL, py = (bj + hash(bi, bj, 940 + t)) * SB * CELL;
+          const x = (px - T.gx0) * T.sx, z = (py - T.gy0) * T.sz, y = T.h(x, z), e = T.E0 + y;
+          if (e < 500 || T.stampW(x, z) > 0.01) continue;
+          const g = this._grad(x, z); if (g.slope < 0.55 || g.slope > 1.3) continue;
+          const rv = e < 1800 ? T.rivers.eval(x, z) : null; if (rv && rv.k > 0.2) continue;
+          got.push({ px, py, k: got.length });
+        }
+        this.slides.set(key, got);
+      }
+      for (const q of got) this._addSlide(J, bi, bj, q);
+    }
+  }
+  _addSlide(J, bi, bj, q) {
+    const T = this.T, x = (q.px - T.gx0) * T.sx, z = (q.py - T.gy0) * T.sz, d = Math.hypot(x - J.pl[0], z - J.pl[1]);
+    if (d > R) return;
+    if (this.zones) for (const c of this.zones) if (Math.hypot((q.px - c.gx) * T.sx, (q.py - c.gy) * T.sz) < c.r) return;
+    const g = this._grad(x, z), y = T.h(x, z), e = T.E0 + y, id0 = -((((bi * 1000003 + bj) * 2 + q.k) * 16) + 16);
+    const big = { id: id0, x, y, z, ground: y, d: d * 0.5, s: 2.6 + 1.6 * hash(bi, bj, 960 + q.k), f: 0.78, q: null, v: (hash(bi, bj, 965 + q.k) * this.V.length) | 0, t: hash(bi, bj, 970 + q.k), e, river: 0, loose: true };
+    this._lean(big, g, hash(bi, bj, 975 + q.k) * 6.283, 0.85);
+    J.list.push(big);
+    const l = g.slope || 1, dx = -g.gx / l, dz = -g.gz / l;                                                        // straight down the slope
+    for (let n = 0; n < 7; n++) {
+      const run = 3 + n * 3 + 2 * hash(bi, bj, 980 + n), side = (hash(bi, bj, 990 + n) - 0.5) * (2 + n), rx = x + dx * run - dz * side, rz = z + dz * run + dx * side, ry = T.h(rx, rz);
+      const small = { id: id0 - 1 - n, x: rx, y: ry, z: rz, ground: ry, d: Math.hypot(rx - J.pl[0], rz - J.pl[1]), s: 0.5 + 0.7 * hash(bi, bj, 1000 + n), f: 0.65, q: null, v: (hash(bi, bj, 1010 + n) * this.V.length) | 0, t: hash(bi, bj, 1020 + n), e: T.E0 + ry, river: 0 };
+      this._lean(small, this._grad(rx, rz), hash(bi, bj, 1030 + n) * 6.283, 1);
+      J.list.push(small);
+    }
   }
   _build(list) {
     const t0 = performance.now();
@@ -207,7 +289,7 @@ export class Boulders {
     let o = 0, k = 0;
     const uvk = this.uvScale || 1;
     for (const b of list) {
-      const V = this.V[b.v], c = Math.cos(b.yaw), s = Math.sin(b.yaw), sx = b.s, sy = b.s * 0.9, sz = b.s;
+      const V = this.V[b.v], M = rotation(b.q), sx = b.s, sy = b.s * b.f, sz = b.s;
       let cr, cg, cb;
       if (this.colour) { const q = this.colour(b); cr = q[0]; cg = q[1]; cb = q[2]; }
       else {
@@ -217,9 +299,11 @@ export class Boulders {
       const base = o;
       for (let i = 0; i < V.P.length; i++, o++) {
         const p = V.P[i], n = V.N[i], lx = p[0] * sx, ly = p[1] * sy, lz = p[2] * sz;
-        pos[o * 3] = b.x + lx * c + lz * s; pos[o * 3 + 1] = b.y + ly; pos[o * 3 + 2] = b.z - lx * s + lz * c;
-        nrm[o * 3] = n[0] * c + n[2] * s; nrm[o * 3 + 1] = n[1]; nrm[o * 3 + 2] = -n[0] * s + n[2] * c;
-        const sh = 0.82 + 0.3 * (n[1] * 0.5 + 0.5);
+        pos[o * 3] = b.x + M[0] * lx + M[1] * ly + M[2] * lz; pos[o * 3 + 1] = b.y + M[3] * lx + M[4] * ly + M[5] * lz; pos[o * 3 + 2] = b.z + M[6] * lx + M[7] * ly + M[8] * lz;
+        const my = n[1] / b.f, nl = 1 / Math.hypot(n[0], my, n[2]), nx = n[0] * nl, ny = my * nl, nz = n[2] * nl;       // a flattened stone has flatter faces
+        const wny = M[3] * nx + M[4] * ny + M[5] * nz;
+        nrm[o * 3] = M[0] * nx + M[1] * ny + M[2] * nz; nrm[o * 3 + 1] = wny; nrm[o * 3 + 2] = M[6] * nx + M[7] * ny + M[8] * nz;
+        const sh = 0.82 + 0.3 * (wny * 0.5 + 0.5);
         col[o * 3] = cr * sh; col[o * 3 + 1] = cg * sh; col[o * 3 + 2] = cb * sh;
         // texture coordinates: a box mapping at real size (1 unit = 1 m), so a texture has the same grain on a small and on a big rock
         const ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2]);
@@ -259,14 +343,14 @@ export class Boulders {
   }
   _makeBody(b) {
     const L = b.s < 1.2 ? 0 : b.s < 3 ? 1 : b.s < 7 ? 2 : 3, bx = this.A[b.v].boxes[L]; if (!bx || !bx.length) return null;
-    const sy = b.s * 0.9, hy = Math.sin(b.yaw / 2), hw = Math.cos(b.yaw / 2);
-    const body = new Body({ fixed: true, raycast: true, pos: [b.x, b.y, b.z], q: [0, hy, 0, hw], fric: 0.8, group: GROUP.STATIC });
+    const sy = b.s * b.f;
+    const body = new Body({ fixed: true, raycast: true, pos: [b.x, b.y, b.z], q: b.q.slice(), fric: 0.8, group: GROUP.STATIC });
     for (const k of bx) body.addBox([k.h[0] * b.s, k.h[1] * sy, k.h[2] * b.s], [k.c[0] * b.s, k.c[1] * sy, k.c[2] * b.s]);
     body.boulder = true; return body;
   }
   _count() { let n = 0; for (const b of this.bmap.values()) n += b.shapes.length; this.stats.bodies = this.bmap.size; this.stats.boxes = n; }
   _dropBodies() { if (this.bmap.size) { this.world.removeMany([...this.bmap.values()]); this.bmap.clear(); } this.stats.bodies = 0; this.stats.boxes = 0; }
-  _clear() { this.hills.clear(); this._dropBodies(); if (this.mesh) { this.r.deleteMesh(this.mesh); this.mesh = null; } this.list = null; this._grid = null; this.center = null; this.job = null; this.stats.n = 0; }
+  _clear() { this.hills.clear(); this.slides.clear(); this._dropBodies(); if (this.mesh) { this.r.deleteMesh(this.mesh); this.mesh = null; } this.list = null; this._grid = null; this.center = null; this.job = null; this.stats.n = 0; }
   draw() { if (this.on && this.mesh) this.r.add(this.mesh, this.model, { cast: false }); }
   // everything goes (the layer is switched off, or Bharat is left)
   dispose() { this._clear(); }

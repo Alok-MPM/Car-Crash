@@ -14,6 +14,61 @@ function compile(gl, type, src) {
   }
   return sh;
 }
+// PICTURES FOR THROWN SOIL, made once in code (512 x 256, 4 x 2 cells): top row four dust billows (R = thickness, G, B = normal x, y), bottom row two sprays of grains and two of lumps (R = cover, G = light)
+function makePuffAtlas(gl) {
+  const W = 512, H = 256, S = 128, px = new Uint8Array(W * H * 4);
+  let seed = 9176;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const vg = new Float32Array(64 * 64); for (let i = 0; i < vg.length; i++) vg[i] = rnd();
+  const noise = (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+    const at = (i, j) => vg[((j & 63) << 6) | (i & 63)];
+    return (at(xi, yi) * (1 - u) + at(xi + 1, yi) * u) * (1 - v) + (at(xi, yi + 1) * (1 - u) + at(xi + 1, yi + 1) * u) * v;
+  };
+  const ss = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const hMap = new Float32Array(S * S), aMap = new Float32Array(S * S);
+  const set = (cx, cy, i, j, r, g, b) => { const o = ((cy * S + j) * W + cx * S + i) * 4; px[o] = r; px[o + 1] = g; px[o + 2] = b; px[o + 3] = 255; };
+  const byte = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
+  for (let c = 0; c < 4; c++) {                                                                        // billows: many soft spheres, warped by noise
+    const lumps = [[0, -0.04, 0.42]];
+    for (let q = 0; q < 24; q++) { const d = Math.sqrt(rnd()) * 0.6, an = rnd() * 6.2832; lumps.push([Math.cos(an) * d, Math.sin(an) * d * 0.86, 0.11 + rnd() * 0.2 * (1 - d * 0.6)]); }
+    const off = c * 17.3 + 3;
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+      let x = (i + 0.5) / S * 2 - 1, y = (j + 0.5) / S * 2 - 1;
+      const x0 = x, y0 = y;
+      x += (noise(x0 * 4 + off, y0 * 4) - 0.5) * 0.24; y += (noise(x0 * 4, y0 * 4 + off) - 0.5) * 0.24;
+      let h = 0, sdf = -1;
+      for (const l of lumps) { const d2 = (x - l[0]) * (x - l[0]) + (y - l[1]) * (y - l[1]), r2 = l[2] * l[2]; if (d2 < r2) h = Math.max(h, Math.sqrt(r2 - d2)); sdf = Math.max(sdf, l[2] - Math.sqrt(d2)); }
+      const n1 = noise(x0 * 7 + off, y0 * 7 - off), n2 = noise(x0 * 16 - off, y0 * 16 + off);
+      hMap[j * S + i] = h + (n1 - 0.5) * 0.09 + (n2 - 0.5) * 0.035;
+      aMap[j * S + i] = ss(-0.11, 0.2, sdf + (n1 - 0.5) * 0.2 + (n2 - 0.5) * 0.08) * (0.7 + 0.3 * n1) * (1 - ss(0.76, 1.0, Math.hypot(x0, y0)));
+    }
+    const at = (i, j) => hMap[Math.max(0, Math.min(S - 1, j)) * S + Math.max(0, Math.min(S - 1, i))];
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+      const gx = -(at(i + 2, j) - at(i - 2, j)) * S / 8 * 0.8, gy = -(at(i, j + 2) - at(i, j - 2)) * S / 8 * 0.8, l = Math.hypot(gx, gy, 1);
+      set(c, 0, i, j, byte(aMap[j * S + i]), byte(gx / l * 0.5 + 0.5), byte(gy / l * 0.5 + 0.5));
+    }
+  }
+  for (let c = 0; c < 4; c++) {                                                                        // sprays: grains (cells 0, 1) and lumps (2, 3)
+    const fine = c < 2, bits = [];
+    for (let q = 0; q < (fine ? 130 : 30); q++) { const d = Math.pow(rnd(), fine ? 0.75 : 0.7) * (fine ? 0.84 : 0.72), an = rnd() * 6.2832, r2 = rnd(); bits.push([Math.cos(an) * d, Math.sin(an) * d * (fine ? 0.62 : 0.75), fine ? 0.012 + r2 * r2 * 0.04 : 0.045 + r2 * r2 * 0.13, rnd()]); }
+    const off = c * 31.7 + 11;
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+      const x0 = (i + 0.5) / S * 2 - 1, y0 = (j + 0.5) / S * 2 - 1, x = x0 + (noise(x0 * 14 + off, y0 * 14) - 0.5) * 0.07, y = y0 + (noise(x0 * 14, y0 * 14 + off) - 0.5) * 0.07;
+      let cov = 0, lt = 0.5;
+      for (const b of bits) { const dx = x - b[0], dy = y - b[1], d = Math.hypot(dx, dy); if (d >= b[2]) continue; const k = Math.min(1, (b[2] - d) / (b[2] * 0.3 + 0.008)); if (k >= cov) { cov = k; lt = b[3] * 0.55 + 0.45 * (0.5 + dy / b[2] * 0.75) + (noise(x0 * 30 + off, y0 * 30) - 0.5) * 0.35; } }
+      set(c, 1, i, j, byte(cov * (1 - ss(0.86, 0.98, Math.max(Math.abs(x0), Math.abs(y0))))), byte(lt), 128);
+    }
+  }
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + 12); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  gl.activeTexture(gl.TEXTURE0);
+  return t;
+}
 function program(gl, vs, fs) {
   const p = gl.createProgram();
   gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
@@ -309,7 +364,7 @@ export class Renderer {
     this.eyeMod = [((cam.eye[0] % 512) + 512) % 512, ((cam.eye[1] % 512) + 512) % 512, ((cam.eye[2] % 512) + 512) % 512];
   }
   // model: Float32Array(16) in WORLD space (not camera relative); opts: {cast:true}
-  add(mesh, model, opts) { this.items.push({ mesh, model: Float32Array.from(model), cast: !opts || opts.cast !== false, over: opts && opts.over, only: opts && opts.only, hide: opts && opts.hide, dyn: !!(opts && opts.dyn) }); }
+  add(mesh, model, opts) { this.items.push({ mesh, model: Float32Array.from(model), cast: !opts || opts.cast !== false, over: opts && opts.over, only: opts && opts.only, hide: opts && opts.hide, dyn: !!(opts && opts.dyn), dirt: (opts && opts.dirt) || null }); }
   // the world was re-centred by (sx, dy, sz): the previous frame's eye moves with it (temporal AA re-projection)
   shiftWorld(sx, dy, sz) { this.prevEye[0] -= sx; this.prevEye[1] += dy; this.prevEye[2] -= sz; }
   addLight(x, y, z, radius, r, g, b, dx = 0, dy = 0, dz = 0, cone = -2) {
@@ -453,7 +508,7 @@ export class Renderer {
     if (this.soil && this.soil.on) {
       gl.activeTexture(gl.TEXTURE0 + 2); gl.bindTexture(gl.TEXTURE_2D, this.soil.tex); gl.uniform4f(u.uSoilO, this.soil.ox, this.soil.oz, this.soil.size, 1);
       gl.activeTexture(gl.TEXTURE0 + 3); gl.bindTexture(gl.TEXTURE_2D, this.soil.meta);
-      const pc = this.soil.patch; if (pc) gl.uniform4f(u.uTerrC, pc.cx, pc.cz, pc.half - 0.03, 1); else gl.uniform4f(u.uTerrC, 0, 0, 0, 0);
+      const pc = this.soil.patch; if (pc) gl.uniform4f(u.uTerrC, pc.cx, pc.cz, pc.half - 0.25, 1); else gl.uniform4f(u.uTerrC, 0, 0, 0, 0);
     } else { gl.uniform4f(u.uSoilO, 0, 0, 1, 0); gl.uniform4f(u.uTerrC, 0, 0, 0, 0); }
     // terrain window (real ground heights + ground colour round the camera): units 5, 6
     gl.uniform1i(u.uTH, 5); gl.uniform1i(u.uTG, 6);
@@ -490,6 +545,7 @@ export class Renderer {
     }
     this.stats.culled = 0;
     let dynB = false;   // scene alpha is the TAA "moving" mask: 1 (cleared) where the picture is static, written 0 by anything that moves
+    this._dc = undefined;
     for (const it of this.items) {
       {
         const m = it.model, cx = m[12] - camPos[0], cy = m[13] - camPos[1], cz = m[14] - camPos[2];
@@ -504,6 +560,7 @@ export class Renderer {
       this._relModel(it.model, rel);
       gl.uniformMatrix4fv(u.uModel, false, rel);
       gl.bindVertexArray(it.mesh.vao);
+      this._setDirt(u, it.dirt);
       // neighbouring groups with the very same material object are one draw (parts of one material sit side by side in the index buffer)
       let rm = null, rs = 0, re = 0;
       for (let gi = 0; gi < it.mesh.groups.length; gi++) {
@@ -538,6 +595,7 @@ export class Renderer {
         this._relModel(t.it.model, rel);
         gl.uniformMatrix4fv(u.uModel, false, rel);
         gl.bindVertexArray(t.it.mesh.vao);
+        this._setDirt(u, t.it.dirt);
         this._setMat(u, t.mat);
         gl.drawElements(gl.TRIANGLES, t.g.count, gl.UNSIGNED_INT, t.g.start * 4);
         this.stats.draws++;
@@ -617,7 +675,7 @@ export class Renderer {
   _setMat(u, m) {
     const gl = this.gl;
     let c = this._mc;
-    if (!c) { c = this._mc = { m: null, kind: -1, br: NaN, bg: NaN, bb: NaN, er: NaN, eg: NaN, eb: NaN, metal: NaN, rough: NaN, coat: NaN, alpha: NaN, flake: NaN, ts: NaN, n2: NaN, sway: NaN, terr: NaN, under: NaN, texOn: -1, tex: undefined, ds: -1, poly: -99 }; }
+    if (!c) { c = this._mc = { m: null, kind: -1, br: NaN, bg: NaN, bb: NaN, er: NaN, eg: NaN, eb: NaN, metal: NaN, rough: NaN, coat: NaN, alpha: NaN, flake: NaN, ts: NaN, n2: NaN, sway: NaN, terr: NaN, under: NaN, texOn: -1, tex: undefined, ds: -1, poly: -99, dirtK: NaN }; }
     if (c.m === m) return;
     c.m = m;
     const kind = m.kind | 0; if (kind !== c.kind) { gl.uniform1i(u.uKind, kind); c.kind = kind; }
@@ -628,6 +686,7 @@ export class Renderer {
     v = m.coat || 0; if (v !== c.coat) { gl.uniform1f(u.uCoat, v); c.coat = v; }
     v = m.alpha ?? 1; if (v !== c.alpha) { gl.uniform1f(u.uAlpha, v); c.alpha = v; }
     v = m.flake || 0; if (v !== c.flake) { gl.uniform1f(u.uFlake, v); c.flake = v; }
+    v = m.noDirt ? 0 : 1; if (v !== c.dirtK) { gl.uniform1f(u.uDirtK, v); c.dirtK = v; }
     v = m.texScale || 1; if (v !== c.ts) { gl.uniform1f(u.uTexScale, v); c.ts = v; }
     v = m.near2 || 0; if (v !== c.n2) { gl.uniform1f(u.uNear2, v); c.n2 = v; }
     v = m.sway || 0; if (v !== c.sway) { gl.uniform1f(u.uSway, v); c.sway = v; }
@@ -637,6 +696,14 @@ export class Renderer {
     const ds = m.doubleSided ? 1 : 0; if (ds !== c.ds) { if (ds) gl.disable(gl.CULL_FACE); else gl.enable(gl.CULL_FACE); c.ds = ds; }
     const pl = m.poly ? (m.poly === true ? 2 : m.poly) : 0;
     if (pl !== c.poly) { if (pl) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-pl, -3 * pl); } else gl.disable(gl.POLYGON_OFFSET_FILL); c.poly = pl; }
+  }
+
+  // the dust and mud on the thing being drawn (a car): d = dry colour + amount, m = wet colour + amount, h = its lowest point and 1 / height
+  _setDirt(u, d) {
+    if (d === this._dc) return;
+    this._dc = d; const gl = this.gl;
+    if (d) { gl.uniform4fv(u.uDirt, d.d); gl.uniform4fv(u.uDirtM, d.m); gl.uniform2fv(u.uDirtH, d.h); }
+    else { gl.uniform4f(u.uDirt, 0, 0, 0, 0); gl.uniform4f(u.uDirtM, 0, 0, 0, 0); }
   }
 
   // ---- streams ----
@@ -676,17 +743,21 @@ export class Renderer {
     // right / up in camera space (rotation only view)
     const v = this.view;
     const rx = [v[0], v[4], v[8]], ry = [v[1], v[5], v[9]];
-    const groups = [[], [], [], [], []];
+    const groups = [[], [], [], [], [], [], [], []];
     for (const p of list) groups[p.mode || 0].push(p);
     gl.useProgram(P.p);
     this._setEnv(P);
+    if (!this.puffTex) this.puffTex = makePuffAtlas(gl);
+    gl.activeTexture(gl.TEXTURE0 + 12); gl.bindTexture(gl.TEXTURE_2D, this.puffTex); gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(P.u.uPuff, 12);
+    gl.uniform3f(P.u.uCamR, rx[0], rx[1], rx[2]); gl.uniform3f(P.u.uCamU, ry[0], ry[1], ry[2]);
     gl.uniformMatrix4fv(P.u.uVP, false, this.vp);
     gl.enable(gl.BLEND); gl.depthMask(false); gl.disable(gl.CULL_FACE);
     gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ZERO);   // particles move: they write the TAA "moving" mask
-    for (let mode = 0; mode < 5; mode++) {
+    for (const mode of [0, 6, 1, 2, 3, 4, 7, 5]) {
       const g = groups[mode];
       if (!g.length) continue;
-      if (mode === 0) g.sort((a, b) => b.dist - a.dist);
+      if (mode === 0 || mode === 6) g.sort((a, b) => b.dist - a.dist);
       this._ensureDyn(d, g.length * 6);
       let o = 0;
       const data = d.data;
@@ -705,6 +776,12 @@ export class Renderer {
           let cx = (dy / dl) * az - (dz / dl) * ay, cy = (dz / dl) * ax - (dx / dl) * az, cz = (dx / dl) * ay - (dy / dl) * ax;
           const cl = Math.hypot(cx, cy, cz) || 1;
           bx = (cx / cl) * s * 0.35; by = (cy / cl) * s * 0.35; bz = (cz / cl) * s * 0.35;
+        } else if (mode === 7 && p.vel) {
+          // a spray of soil, stretched along the way it flies (on screen)
+          const u1 = p.vel[0] * rx[0] + p.vel[1] * rx[1] + p.vel[2] * rx[2], u2 = p.vel[0] * ry[0] + p.vel[1] * ry[1] + p.vel[2] * ry[2];
+          const ul = Math.hypot(u1, u2), c = ul > 0.2 ? u1 / ul : 1, sn = ul > 0.2 ? u2 / ul : 0, len = s * (1 + Math.min(1.3, ul * 0.13));
+          ax = (rx[0] * c + ry[0] * sn) * len; ay = (rx[1] * c + ry[1] * sn) * len; az = (rx[2] * c + ry[2] * sn) * len;
+          bx = (-rx[0] * sn + ry[0] * c) * s; by = (-rx[1] * sn + ry[1] * c) * s; bz = (-rx[2] * sn + ry[2] * c) * s;
         } else {
           const rot = p.rot || 0, c = Math.cos(rot) * s, sn = Math.sin(rot) * s;
           ax = rx[0] * c + ry[0] * sn; ay = rx[1] * c + ry[1] * sn; az = rx[2] * c + ry[2] * sn;
@@ -717,7 +794,7 @@ export class Renderer {
           data[o++] = tu; data[o++] = tv;
           data[o++] = col[0]; data[o++] = col[1]; data[o++] = col[2];
           // layout: pos3 uv2 col4 seed2 = 11 floats -> we pack alpha & seed below
-          data[o++] = col[3]; data[o++] = seed; data[o++] = seed * 0.37 + 0.11;
+          data[o++] = col[3]; data[o++] = seed; data[o++] = mode === 6 ? p.rot || 0 : seed * 0.37 + 0.11;
         }
       }
       gl.uniform1f(P.u.uMode, mode);

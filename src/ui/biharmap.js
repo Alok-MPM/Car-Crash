@@ -15,6 +15,39 @@ export function tint(e, out) {
   const a = RAMP[i], b = RAMP[i + 1], t = clamp((e - a[0]) / (b[0] - a[0]), 0, 1);
   out[0] = a[1] + (b[1] - a[1]) * t; out[1] = a[2] + (b[2] - a[2]) * t; out[2] = a[3] + (b[3] - a[3]) * t;
 }
+// RIVERS ON THE MAPS: the dry bed in brown at its TRUE width (a river 1.5 km wide is drawn 1.5 km wide at the map's scale), a thin dark bank line round it. No blue: there is no water yet.
+export const BED = '#a9804f', BANK = '#3a2815';
+export const widthText = (w) => (w >= 950 ? (w / 1000).toFixed(1) + ' km' : Math.round(w / 10) * 10 + ' m');
+// lines: from Rivers.lines(); P(lat, lon) -> [x, y]; k = pixels per metre; minPx: a thin stream still shows; edge: width of the bank line each side. Stretches of nearly the same width share one path.
+export function drawBeds(ctx, lines, P, k, minPx, edge, view) {
+  const by = new Map();
+  for (const ln of lines) {
+    const l = ln.l; let prev = null;
+    for (let i = 0; i < l.length; i++) {
+      const q = P(l[i][0], l[i][1]);
+      if (prev) {
+        const w = ln.w ? (ln.w[i - 1] + ln.w[i]) / 2 : ln.W, px = Math.max(minPx, w * k);
+        if (!view || (Math.max(prev[0], q[0]) > -px && Math.min(prev[0], q[0]) < view + px && Math.max(prev[1], q[1]) > -px && Math.min(prev[1], q[1]) < view + px)) {
+          const key = Math.round(Math.log2(px) * 6);
+          let b = by.get(key); if (!b) by.set(key, b = []);
+          b.push(prev[0], prev[1], q[0], q[1]);
+        }
+      }
+      prev = q;
+    }
+  }
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const [style, extra] of [[BANK, 2 * edge], [BED, 0]]) {
+    ctx.strokeStyle = style;
+    for (const [key, b] of by) {
+      ctx.lineWidth = Math.pow(2, key / 6) + extra; ctx.beginPath();
+      let x = NaN, y = NaN;
+      for (let i = 0; i < b.length; i += 4) { if (b[i] !== x || b[i + 1] !== y) ctx.moveTo(b[i], b[i + 1]); x = b[i + 2]; y = b[i + 3]; ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+  }
+}
+
 export class BiharMap {
   constructor(canvas) {
     this.cv = canvas; this.W = 760; this.H = Math.round(this.W * (N - S) / ((EA - WE) * Math.cos(26 * Math.PI / 180)));
@@ -65,12 +98,9 @@ export class BiharMap {
     } else { ctx.fillStyle = '#8d939c'; ctx.font = '14px system-ui,sans-serif'; ctx.fillText(this.msg || 'loading the relief ...', 18, 28); }
     ctx.beginPath(); BIHAR_OUTLINE.forEach((p, i) => { const q = this.xy(p[0], p[1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }); ctx.closePath();
     ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,248,225,.9)'; ctx.stroke();
-    // rivers: width by size
+    // rivers: dry brown beds at true width
+    drawBeds(ctx, lines, (la, lo) => this.xy(la, lo), this.W / ((EA - WE) * 111320 * Math.cos(26 * Math.PI / 180)), 0.9, 0.55);
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    for (const ln of lines) {
-      ctx.beginPath(); ln.l.forEach((p, i) => { const q = this.xy(p[0], p[1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
-      ctx.lineWidth = ln.W >= 1000 ? 3.6 : ln.W >= 400 ? 2.8 : ln.W >= 100 ? 2 : ln.W >= 60 ? 1.5 : 1.1; ctx.strokeStyle = '#2f78c4'; ctx.stroke();
-    }
     // the home zone (a solid 3 km circle for the dense core, a dashed 12 km ring for the sparse land round it) and the test highway
     if (zone) {
       const c = this.xy(zone.lat, zone.lon), pxm = this.W / ((EA - WE) * 111320 * Math.cos(zone.lat * Math.PI / 180));
@@ -94,12 +124,14 @@ export class BiharMap {
       return false;
     };
     ctx.textBaseline = 'middle';
+    placed.push([0, H - 50, 235, H], [W - 40, 4, W, 30]);      // keep the legend, scale bar and north mark clear of names
     const done = new Set(), big = lines.slice().sort((p, q) => q.W - p.W);
     for (const ln of big) {
       if (done.has(ln.id) || ln.l.length < 3) continue;
       const inside = ln.l.filter((p) => p[0] > S && p[0] < N && p[1] > WE && p[1] < EA); if (inside.length < 3) continue;
       const m = inside[Math.floor(inside.length / 2)], q = this.xy(m[0], m[1]); done.add(ln.id);
-      put(ln.name + (ln.hi ? ' ' + ln.hi : ''), q[0], q[1], '600 11.5px system-ui,sans-serif', '#bfe0ff');
+      const w = ln.w ? ln.w[ln.l.indexOf(m)] : ln.W;
+      put(ln.name + (ln.hi ? ' ' + ln.hi : '') + ' · ' + widthText(w), q[0], q[1], '600 11.5px system-ui,sans-serif', '#ffdcae');
     }
     // places
     for (const pl of places) { const q = this.xy(pl[1], pl[2]); ctx.fillStyle = '#fff4d0'; ctx.beginPath(); ctx.arc(q[0], q[1], 2.6, 0, 7); ctx.fill(); put(pl[0], q[0], q[1], '600 10.5px system-ui,sans-serif', '#fff4d0'); }
@@ -113,6 +145,8 @@ export class BiharMap {
     const km = this.W / ((EA - WE) * 111.32 * Math.cos(26 * Math.PI / 180)) * 100;
     ctx.strokeStyle = '#fff4d0'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(18, H - 18); ctx.lineTo(18 + km, H - 18); ctx.moveTo(18, H - 23); ctx.lineTo(18, H - 13); ctx.moveTo(18 + km, H - 23); ctx.lineTo(18 + km, H - 13); ctx.stroke();
     ctx.fillStyle = '#fff4d0'; ctx.textAlign = 'left'; ctx.font = '600 11px system-ui,sans-serif'; ctx.fillText('100 km', 24 + km, H - 18);
+    ctx.fillStyle = BANK; ctx.fillRect(17, H - 45, 26, 11); ctx.fillStyle = BED; ctx.fillRect(18, H - 44, 24, 9);
+    ctx.fillStyle = '#ffdcae'; ctx.fillText('river bed, true width (dry now)', 49, H - 39);
     ctx.textAlign = 'right'; ctx.fillText('N ↑', W - 14, 18);
     if (tapNote) { ctx.textAlign = 'right'; ctx.fillStyle = '#c9ced6'; ctx.fillText(tapNote, W - 14, H - 14); }
   }

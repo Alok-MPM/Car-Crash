@@ -2,7 +2,7 @@
 //   jungle       dense jungle on low and gentle ground                                  (the forest belts of regions.js: Valmiki, Terai, Kaimur, Chota Nagpur, Sundarbans, the Ghats, the North East ... and jungle by the rivers)
 //   shivalik     hills and slopes where rain falls and trees / plants grow: the hill jungle
 //   sukha_pahad  mountains and slope areas where trees and plants are few: dry, bare, high ground (Ladakh, Spiti, dry ridges) and the steep slopes of any hill
-// The rivers keep their own soils (rivers.js writes the beds after this), rock and snow are not soil (the host removes them), and whatever is written here takes that share of the plain's soils.
+// The rivers keep their own soils (rivers.js writes the beds after this), rocky heights and faces go over to Sukha Pahad (regions.js), and whatever is written here takes that share of the plain's soils.
 // c: { e (m), lat, lon, ny (1 = flat), steep, rockK, snow, alp, A (aridity 0..1), forest (jungle density 0..1), m (moisture), kh, cult, n1, n2, gx, gy, put(key, weight) } : ONE reused object, read it, never keep it.
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const ss = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };

@@ -15,6 +15,7 @@ export class FX {
     this.blobN = 0;
     this.flash = 0;
     this.quality = 1;
+    this.nDust = 0;
   }
   add(p) { if (this.ps.length < MAXP * (0.5 + 0.5 * this.quality)) this.ps.push(p); }
 
@@ -43,6 +44,31 @@ export class FX {
   chip(p, v, hex) {
     this.add({ m: 3, p: [p[0], p[1], p[2]], v: [v[0], v[1], v[2]], s: 0.025 + Math.random() * 0.05, g: 0, life: 6 + Math.random() * 6, t: 0, c: hexLin(hex || '#888888'), a: 1, drag: 0.05, up: -9.8, seed: Math.random(), rot: Math.random() * 6, rv: (Math.random() - 0.5) * 8, bounce: 0.3, solid: true });
   }
+  // SOIL (the soil module throws these, in the soil's own colour):
+  // a bit of soil (mode 5): kind 0 grain, 1 lump (breaks into grains when it lands hard, if brittle; a wet one sticks where it falls), 2 stone (hops)
+  soilBit(kind, p, v, c, s, g0, brittle = 0, stick = false) {
+    this.add({ m: 5, k: kind, p, v, s, g: 0, life: kind === 0 ? 1.8 : 4, t: 0, c, a: 1, drag: kind === 0 ? 0.9 : kind === 1 ? 0.25 : 0.12, up: -9.81, seed: Math.random() * 10, rot: Math.random() * 6, rv: (Math.random() - 0.5) * 14, g0, brittle, stick, bounce: kind === 2 ? 0.36 : 0, solid: kind !== 0, rest: false });
+  }
+  _soil(p, dt, TT) {
+    if (p.v[1] > 0 || p.p[1] > p.g0 + 0.6) return;
+    const gh = (TT ? TT.h(p.p[0], p.p[2]) : 0) + (this.soil && p.solid ? this.soil.heightAt(p.p[0], p.p[2]) : 0) + p.s * 0.5;
+    if (p.p[1] >= gh) return;
+    p.p[1] = gh;
+    const hit = -p.v[1];
+    if (p.k === 1 && p.brittle > 0 && hit > 2.2 && Math.random() < p.brittle) {
+      for (let i = 0; i < 3; i++) this.soilBit(0, [p.p[0], gh + 0.02, p.p[2]], [p.v[0] * 0.25 + (Math.random() - 0.5) * 1.6, 0.3 + Math.random() * hit * 0.22, p.v[2] * 0.25 + (Math.random() - 0.5) * 1.6], p.c, p.s * (0.32 + Math.random() * 0.25), gh);
+      p.life = p.t; return;
+    }
+    if (p.k === 2 && hit > 0.7) { p.v[1] = hit * p.bounce; p.v[0] *= 0.68; p.v[2] *= 0.68; return; }
+    if (p.k === 1 && !p.stick && hit > 1.5) { p.v[1] = hit * 0.12; p.v[0] *= 0.45; p.v[2] *= 0.45; p.rv *= 0.4; return; }
+    p.rest = true; p.rv = 0; p.v[0] = p.v[1] = p.v[2] = 0;
+    p.life = Math.min(p.life, p.t + (p.k === 0 ? 0.25 + Math.random() * 0.6 : 1.8 + Math.random() * 1.8));
+  }
+  // a billow of dry soil dust (mode 6): leaves the tyre fast, is braked by the air, swells from s0 to s1, hangs and settles slowly
+  billow(p, v, s0, s1, c, a, life, settle, g0) { this.add({ m: 6, p, v, s: s0, s0, s1, c, a, life, t: 0, drag: 1.15, settle, g0, seed: Math.random() * 10, rot: Math.random() * 6.28, rv: (Math.random() - 0.5) * 0.45 }); this.nDust++; }
+  // a dense splash of soil just behind the tyre (mode 7): cells 0, 1 fine grains, 2, 3 lumps; flies and falls
+  spray(p, v, s, c, life, g0, cell) { this.add({ m: 7, p, v, s, c, a: 1, life, t: 0, drag: 0.7, g0, seed: cell + 0.5, rot: 0, rv: 0 }); }
+  get dustCap() { return 260 * (0.35 + 0.65 * this.quality); }
   // a leaf (mode 4): drifts down slowly, sways sideways, tumbles, then lies on the ground and fades
   leaf(p, v, c) {
     this.add({ m: 4, p: [p[0], p[1], p[2]], v: [v[0], v[1], v[2]], s: 0.05 + Math.random() * 0.045, g: 0, life: 8 + Math.random() * 5, t: 0, c: [c[0], c[1], c[2]], a: 1, drag: 0.7, up: -2.2, seed: Math.random() * 10, rot: Math.random() * 6, rv: (Math.random() - 0.5) * 5, fl: Math.random() * 6.28, landed: false });
@@ -52,7 +78,7 @@ export class FX {
   }
   // the world was re-centred by (sx, dy, sz): every particle and ribbon moves with it
   shift(sx, dy, sz) {
-    for (const q of this.ps) { q.p[0] -= sx; q.p[1] += dy; q.p[2] -= sz; }
+    for (const q of this.ps) { q.p[0] -= sx; q.p[1] += dy; q.p[2] -= sz; if (q.g0 !== undefined) q.g0 += dy; }
     const d = this.skidData, n = this.skidFull ? SKID_CAP : this.skidN;
     for (let i = 0; i < n * 6; i++) { d[i * 9] -= sx; d[i * 9 + 1] += dy; d[i * 9 + 2] -= sz; }
     this.last.clear();
@@ -68,10 +94,26 @@ export class FX {
   update(dt) {
     const TT = this.world && this.world.terrain;     // the real ground (null = flat plane at y = 0)
     const ps = this.ps;
+    let nDust = 0;
     for (let i = ps.length - 1; i >= 0; i--) {
       const p = ps[i];
       p.t += dt;
       if (p.t >= p.life) { ps[i] = ps[ps.length - 1]; ps.pop(); continue; }
+      if (p.rest) continue;
+      if (p.m === 6) {                                                                   // dust: air takes its speed, a light breeze drifts it, it settles
+        const q = Math.exp(-p.drag * dt);
+        p.v[0] *= q; p.v[2] *= q; p.v[1] = p.v[1] * q - p.settle * (1 - q);
+        p.p[0] += (p.v[0] + 0.3) * dt; p.p[1] += p.v[1] * dt; p.p[2] += (p.v[2] + 0.14) * dt; p.rot += p.rv * dt;
+        p.s = p.s1 - (p.s1 - p.s0) * Math.exp(-p.t * 1.25);
+        const low = p.g0 + p.s * 0.6; if (p.p[1] < low) p.p[1] = low;
+        nDust++; continue;
+      }
+      if (p.m === 7) {
+        const q = Math.exp(-p.drag * dt);
+        p.v[0] *= q; p.v[2] *= q; p.v[1] -= 9.81 * dt; p.p[0] += p.v[0] * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt;
+        if (p.v[1] < 0 && p.p[1] < p.g0 + p.s * 0.25) { p.p[1] = p.g0 + p.s * 0.25; p.v[0] = p.v[1] = p.v[2] = 0; p.life = Math.min(p.life, p.t + 0.08); p.rest = true; }
+        continue;
+      }
       const k = Math.exp(-p.drag * dt);
       p.v[0] *= k; p.v[2] *= k;
       if (p.m === 0 || p.m === 1) p.v[1] = p.v[1] * k + (p.m === 0 ? p.up * dt * 0.6 : p.up * dt * 0.3);
@@ -80,7 +122,8 @@ export class FX {
       p.p[0] += p.v[0] * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt;
       if (p.rv) p.rot += p.rv * dt;
       // solid bits (clods, chips, shards, torn tufts, leaves) are stopped by cars, walls and trunks instead of flying through them
-      if ((p.m === 3 && p.solid || p.m === 4 && !p.landed) && (p.p[1] > 0.06 || p.cf === undefined)) this._collide(p, ox, oy, oz, dt);
+      if (((p.m === 3 || p.m === 5) && p.solid || p.m === 4 && !p.landed) && (p.p[1] > 0.06 || p.cf === undefined)) this._collide(p, ox, oy, oz, dt);
+      if (p.m === 5) { this._soil(p, dt, TT); continue; }
       if (p.m === 4) {
         if (p.landed) { p.v[0] = p.v[1] = p.v[2] = 0; p.rv = 0; continue; }
         if (!p.bal) {
@@ -98,6 +141,7 @@ export class FX {
         if (Math.abs(p.v[1]) < 0.6) { p.v[1] = 0; p.v[0] *= 0.8; p.v[2] *= 0.8; p.rv = 0; }
       }
     }
+    this.nDust = nDust;
     if (this.flash > 0) this.flash = Math.max(0, this.flash - dt * 2.5);
   }
 
@@ -202,10 +246,13 @@ export class FX {
       if (p.m === 0) { size = p.s * (1 + p.g * u * 2.2); a = p.a * (u < 0.1 ? u / 0.1 : 1) * (1 - u) * (1 - u * 0.2); }
       else if (p.m === 1) { size = p.s * (1 - u * 0.7); a = p.a * (1 - u); }
       else if (p.m === 2) { size = p.s; a = 1 - u * u; }
+      else if (p.m === 6) { size = p.s; a = p.a * Math.min(1, p.t / 0.16) * (u < 0.3 ? 1 : Math.pow(Math.max(0, 1 - u) / 0.7, 1.4)); }
+      else if (p.m === 7) { size = p.s * (1 + 1.4 * u); a = u < 0.6 ? 1 : (1 - u) / 0.4; }
       else { size = p.s; a = u > 0.85 ? (1 - u) / 0.15 : 1; }
       const dx = p.p[0] - eye[0], dy = p.p[1] - eye[1], dz = p.p[2] - eye[2];
+      if (p.m === 6) { a *= clamp((Math.hypot(dx, dy, dz) - size * 0.8 - 1.2) / 4.5, 0, 1); if (a < 0.012) continue; }      // dust thins out right at the camera, so the view is never walled off
       const c = p.m === 1 ? [p.c[0], p.c[1] * (1 - u * 0.5), p.c[2] * (1 - u)] : p.c;
-      list.push({ p: p.p, size, col: [c[0], c[1], c[2], a], mode: p.m, seed: p.seed, vel: p.m === 2 ? p.v : null, rot: p.rot, dist: dx * dx + dy * dy + dz * dz });
+      list.push({ p: p.p, size, col: [c[0], c[1], c[2], a], mode: p.m, seed: p.seed, vel: p.m === 2 || p.m === 7 ? p.v : null, rot: p.rot, dist: dx * dx + dy * dy + dz * dz });
     }
     r.particleList = list;
     r.skidData = this.skidData;
@@ -222,7 +269,7 @@ export class FX {
     const l = Math.hypot(fwd[0], fwd[2]) || 1;
     const sx = -fwd[2] / l, sz = fwd[0] / l;
     const TS = this.world && this.world.terrain, cur = { p: [p[0], 0.012 + (TS ? TS.h(p[0], p[2]) : 0), p[2]], sx, sz, a: alpha };
-    if (last && Math.hypot(cur.p[0] - last.p[0], cur.p[2] - last.p[2]) < 4) {
+    if (last && Math.hypot(cur.p[0] - last.p[0], cur.p[2] - last.p[2]) < 4 && Math.abs(cur.p[1] - last.p[1]) < 1.5) {   // never a ribbon through the air
       if (Math.hypot(cur.p[0] - last.p[0], cur.p[2] - last.p[2]) > 0.15) {
         this._quad(last, cur, width);
         this.last.set(key, cur);

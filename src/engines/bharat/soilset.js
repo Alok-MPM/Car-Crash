@@ -90,11 +90,11 @@ useStandIn();
 export const wput = (W, key, v) => { const i = SI[key]; if (i !== undefined) W[i] = v; };
 export const wget = (W, key) => { const i = SI[key]; return i === undefined ? 0 : W[i]; };
 // the weights total, their mean colour (linear) and mean moisture. out = [r, g, b, moisture]; returns the total weight (0 = no designed soil here)
-export function mixSoils(W, season, out) {
+export function mixSoils(W, season, out, wet) {
   let tw = 0, r = 0, g = 0, b = 0, m = 0;
   for (let i = 0; i < SN; i++) {
     const w = W[i]; if (w <= 0.0005) continue;
-    const mi = Math.min(1, Math.max(0, M0[i] + season * 0.3)), mn = MEAN[i], k = RAT[i];
+    const mi = wet !== undefined ? wet : Math.min(1, Math.max(0, M0[i] + season * 0.3)), mn = MEAN[i], k = RAT[i];
     // the texture is the dry look; moisture darkens it toward the wet colour (the ratio wet / dry of the soil's colour table)
     const cr = mn[0] * (1 + (k[0] - 1) * mi), cg = mn[1] * (1 + (k[1] - 1) * mi), cb = mn[2] * (1 + (k[2] - 1) * mi);
     tw += w; r += cr * w; g += cg * w; b += cb * w; m += mi * w;

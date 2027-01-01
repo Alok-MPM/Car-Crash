@@ -1,4 +1,4 @@
-# Crash Yard — plug-in slots (pkg28)
+# Crash Yard — plug-in slots (pkg29)
 
 Alok builds soil, trees, grass, weeds, plants, mountain soils and rock textures elsewhere. The game has **five clean slots**. Each slot is ONE file in `src/modules/`. Since pkg28 four are filled (soil set, soil, mountain soils, rock skin: see `docs/SOIL_INTEGRATION.md`); `vegetation.js` still says `export default null;`. To plug something in, **replace that one file** with the real module (its `export default` is the module). Nothing else in the game changes.
 
@@ -59,6 +59,9 @@ An object with `init(host)`, `update(dt, focus)`, `draw(r)`, `rebase(sx, sz)`, `
 ## Testing a module before it goes in
 - Replace the slot file, build, open the game: the console prints `[modules] ...` lines. `window.__game.bharat.moduleReport` has the same list, `window.__game.bharat.soilReport` the soil set (placed / not placed / missing, textures on or off).
 - A module can also be tried at runtime from the console: `__game.bharat.installSoilSet(set)`, `__game.bharat.setMountainSoil(fn)`, `__game.bharat.veg.install(mod)`, `__game.bharat.boulders.setSkin(skin)`, `__game.bharat.soil.install(mod)`; `installSoilSet(null)` goes back to stand-ins.
+
+## Water / weather engine
+Set `bharat.T.wetness = (x, z) => 0..1` (0 = dry). Land and river soils, dust and mud follow from it.
 
 ## Honest limits
 - Four slots are filled since pkg28; the vegetation slot has only been tested with stand-ins.

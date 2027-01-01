@@ -995,7 +995,7 @@ function frame(t) {
     const v = c.vehicle;
     v.wheels.forEach((w, i) => {
       if (w.detached && w.stubOn && w.stubV > 1.5) { const kk = Math.min(1, w.stubV / 15); for (let q = 0; q < 2; q++) if (Math.random() < kk) fx.spark(w.stubP, [-v.body.v[0] * 0.15 + (Math.random() - 0.5) * 3, 1 + Math.random() * 2.5, -v.body.v[2] * 0.15 + (Math.random() - 0.5) * 3]); fx.gouge(c.id + 'h' + i, w.stubP[0], w.stubP[2], [v.body.v[0], 0, v.body.v[2]], 0.12, 0.6 * kk + 0.2); } else if (w.detached) fx.gouge(c.id + 'h' + i, 0, 0, [0, 0, 1], 0.1, 0);
-      if (w.detached || !w.grounded) { fx.skid(c.id + i + (c === player ? 'p' : c.body.id), [0, 0, 0], [0, 0, 1], 0.2, 0); return; }
+      if (w.detached || !w.grounded) { fx.skid((c === player ? 'p' : c.body.id) + i, [0, 0, 0], [0, 0, 1], 0.2, 0); return; }   // same key as below: a jump ends the ribbon
       const s = Math.max(w.slipLong * 0.8, Math.abs(w.slipLat) * 2.3) * (w.Fn > 300 ? 1 : 0);
       const key = (c === player ? 'p' : c.body.id) + i;
       // ground that belongs to the soil module (soft): the module prints the tread, digs and throws; the engine makes no rubber smoke / skid ribbons there. Without a module w.soft is never true.

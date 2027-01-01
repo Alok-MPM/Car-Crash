@@ -391,7 +391,7 @@ export class Rivers {
   //   Across the channel: the cut BANK FACE (river_bank) on the slope; on the bed by height above the dry-season water: dry sand on the bars and high bed, damp sand on the margin of the water, below the waterline wet silt mud
   //   (silty rivers) or pebble-sand bed (sandy rivers; stones and gravel in patches, more in the rivers that come down from the Himalaya), flood mud (drying) on the dry bed of silty rivers, and flood silt on the strip beside the bank.
   //   Returns the share of the ground that is river (0 = none: leave the land alone) and sets this.tone (a large-scale colour variation, as the land has).
-  ground(x, z, out, W) {
+  ground(x, z, out, W, wet = 0) {
     this.tone = 1;
     if (!this.on) return 0;
     const c = this.eval(x, z); if (c.belt < 0.01) return 0;
@@ -405,7 +405,8 @@ export class Rivers {
     if (kIn > 0.004) {
       const rel = c.D > 0 ? Math.max(0, c.depth) / (c.D * WL) : 0;                                        // 1 = the dry-season water surface; below 1 the bed is dry, above 1 it is under water
       const face = clamp(4 * c.bk * (1 - c.bk) * 1.35, 0, 1), bed = 1 - face;
-      const wSub = sstep(0.95, 1.3, rel), wDamp = sstep(0.5, 0.85, rel) * (1 - wSub), wDry = 1 - sstep(0.5, 0.85, rel);
+      const wf = sstep(0.1, 0.4, wet);                                                                    // damp and under-water soils only when the ground really is wet; a dry year leaves a dry bed
+      const under = sstep(0.95, 1.3, rel), wSub = under * wf, wDamp = sstep(0.5, 0.85, rel) * (1 - under) * wf, wDry = 1 - wSub - wDamp;
       const gp = 0.5 + 0.5 * vnoise(X * 0.045 + 5, Zc * 0.045 - 1), G = clamp((HIMAL[rv.id] ? 0.75 : rv.id === 'son' ? 0.45 : 0.22) + 0.35 * (vnoise(X * 0.004, Zc * 0.004) - 0.1), 0, 1) * sstep(0.42, 0.68, gp);
       wr[iRB] += kIn * face;
       wr[iDS] += kIn * bed * wDry * s * (1 - 0.6 * G);
@@ -446,7 +447,10 @@ export class Rivers {
   // all the routes as lines of [lat, lon] (the 2D map draws these)
   lines() {
     const out = [];
-    for (const r of this.rivers) for (const pt of r.parts) { const n = pt.p.length / 2, l = []; for (let i = 0; i < n; i += 3) { const g = fromTile(pt.p[2 * i] / 256, pt.p[2 * i + 1] / 256, Z); l.push(g); } const g = fromTile(pt.p[2 * n - 2] / 256, pt.p[2 * n - 1] / 256, Z); l.push(g); out.push({ id: r.id, name: r.name, hi: r.hi, W: r.W, l }); }
+    for (const r of this.rivers) for (const pt of r.parts) {
+      const n = pt.p.length / 2, l = [], w = [], add = (i) => { l.push(fromTile(pt.p[2 * i] / 256, pt.p[2 * i + 1] / 256, Z)); w.push(pt.W && pt.W.length === n ? pt.W[i] : r.W); };
+      for (let i = 0; i < n; i += 3) add(i); add(n - 1); out.push({ id: r.id, name: r.name, hi: r.hi, W: r.W, l, w });       // w: the bed's width at every point, metres
+    }
     return out;
   }
 }

@@ -6,7 +6,7 @@
 import { Dem } from '../engines/bharat/dem.js';
 import { BIHAR_OUTLINE, BIHAR_BBOX } from '../engines/bharat/bihardata.js';
 import { toTile } from '../engines/bharat/geo.js';
-import { BiharMap, tint } from './biharmap.js';
+import { BiharMap, tint, drawBeds } from './biharmap.js';
 import { ZONE } from '../engines/bharat/routes.js';
 
 const D2R = Math.PI / 180, MN = 110900;                 // metres per degree of latitude (about 26 N)
@@ -103,7 +103,7 @@ export function initMiniMap({ bharat, getView, hud, openMap }) {
     if (clock - linesT < 4) return lines; linesT = clock;
     const raw = bharat.rivers.lines(), key = raw.length + ':' + (raw[0] ? raw[0].l.length : 0) + ':' + bharat.rivers.status;
     if (key === linesKey) return lines; linesKey = key;
-    lines = raw.map((r) => { let a = 99, b = -99, c = 999, d = -999; for (const p of r.l) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c) c = p[1]; if (p[1] > d) d = p[1]; } return { l: r.l, W: r.W, bb: [a, b, c, d] }; });
+    lines = raw.map((r) => { let a = 99, b = -99, c = 999, d = -999; for (const p of r.l) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c) c = p[1]; if (p[1] > d) d = p[1]; } return { l: r.l, w: r.w, W: r.W, bb: [a, b, c, d] }; });
     return lines;
   }
   function draw(g, hdg) {
@@ -130,14 +130,11 @@ export function initMiniMap({ bharat, getView, hud, openMap }) {
     if (have) { ctx.fillStyle = 'rgba(12,14,17,.55)'; ctx.fillRect(0, 0, S, S); ctx.save(); outline(); ctx.clip(); relief(); ctx.restore(); }
     else { ctx.fillStyle = '#8d939c'; ctx.font = `600 ${9 * u}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(!span && bmNote.indexOf('not') >= 0 ? 'no relief (network)' : 'loading relief', cx, cy + 14 * u); }
     outline(); ctx.lineWidth = 1.6 * u; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(255,248,225,.9)'; ctx.stroke();
-    // rivers (lines only)
+    // rivers: dry brown beds at true width
     const half = span ? span * 500 : 1e9, dLat = half / MN + 0.02, dLon = half / mE + 0.02, vLat = span ? g.lat : CLAT, vLon = span ? g.lon : CLON;
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#3d8be0';
-    for (const r of riverLines()) {
-      const bb = r.bb; if (bb[1] < vLat - dLat || bb[0] > vLat + dLat || bb[3] < vLon - dLon || bb[2] > vLon + dLon) continue;
-      ctx.beginPath(); for (let i = 0; i < r.l.length; i++) { const q = P(r.l[i][0], r.l[i][1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }
-      ctx.lineWidth = clamp(r.W * k / u, 1.1, 5) * u * (span ? 1 : 0.7); ctx.stroke();
-    }
+    const near = riverLines().filter((r) => { const bb = r.bb; return !(bb[1] < vLat - dLat || bb[0] > vLat + dLat || bb[3] < vLon - dLon || bb[2] > vLon + dLon); });
+    drawBeds(ctx, near, P, k, 0.9 * u, 0.6 * u, S);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     // the home zone (solid 3 km core, dashed 12 km ring) and the test highway
     { const zc = P(ZONE.lat, ZONE.lon); ctx.save(); ctx.lineWidth = 1.6 * u; ctx.strokeStyle = '#ff9d2e'; ctx.setLineDash([4 * u, 3 * u]); ctx.beginPath(); ctx.arc(zc[0], zc[1], ZONE.r2 * k, 0, 7); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = 'rgba(255,157,46,.2)'; ctx.lineWidth = 2 * u; ctx.beginPath(); ctx.arc(zc[0], zc[1], Math.max(2.5 * u, ZONE.r1 * k), 0, 7); ctx.fill(); ctx.stroke(); ctx.restore(); }
