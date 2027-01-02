@@ -1012,6 +1012,13 @@ function frame(t) {
   for (const c of cars) {
     const b = c.body, sp = Math.hypot(b.v[0], b.v[2]);
     if (b.gcT !== undefined && world.time - b.gcT < 0.05) {
+      const land = scene.land && scene.land.soil;
+      if (land && land.soft(b.gcX, b.gcZ)) {      // on soil: no sparks, no black road marks - the body hollows the soil and raises its dust
+        fx.gouge(c.id + '' + b.id, 0, 0, [0, 0, 1], 0.1, 0);
+        if (sp > 3.5) land.dent(b.gcX, b.gcZ, 0.2, 0.025);
+        if (b.gcV > 4.5 && !c.npc || b.gcV > 7) { const sz = clamp(b.gcV / 10, 0.4, 1.6); land.impact(b.gcX, b.gcY || 0, b.gcZ, 0.3 + sz * 0.35, 0.04 + sz * 0.045); }
+        b.gcV = 0; continue;
+      }
       if (sp > 3.5) {
         const fw = [b.v[0], 0, b.v[2]];
         const k = Math.min(1, sp / 18);

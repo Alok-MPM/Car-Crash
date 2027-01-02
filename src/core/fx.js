@@ -67,7 +67,7 @@ export class FX {
   // a billow of dry soil dust (mode 6): leaves the tyre fast, is braked by the air, swells from s0 to s1, hangs and settles slowly
   billow(p, v, s0, s1, c, a, life, settle, g0) { this.add({ m: 6, p, v, s: s0, s0, s1, c, a, life, t: 0, drag: 1.15, settle, g0, seed: Math.random() * 10, rot: Math.random() * 6.28, rv: (Math.random() - 0.5) * 0.45 }); this.nDust++; }
   // a dense splash of soil just behind the tyre (mode 7): cells 0, 1 fine grains, 2, 3 lumps; flies and falls
-  spray(p, v, s, c, life, g0, cell) { this.add({ m: 7, p, v, s, c, a: 1, life, t: 0, drag: 0.7, g0, seed: cell + 0.5, rot: 0, rv: 0 }); }
+  spray(p, v, s, c, life, g0, cell) { this.add({ m: 7, p, v, s, c, a: 1, life, t: 0, drag: 0.35, g0, seed: cell + 0.5, rot: 0, rv: 0 }); }
   get dustCap() { return 260 * (0.35 + 0.65 * this.quality); }
   // a leaf (mode 4): drifts down slowly, sways sideways, tumbles, then lies on the ground and fades
   leaf(p, v, c) {
@@ -110,7 +110,10 @@ export class FX {
       }
       if (p.m === 7) {
         const q = Math.exp(-p.drag * dt);
-        p.v[0] *= q; p.v[2] *= q; p.v[1] -= 9.81 * dt; p.p[0] += p.v[0] * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt;
+        p.v[0] *= q; p.v[2] *= q; p.v[1] -= 9.81 * dt;
+        const sx = p.p[0], sy = p.p[1], sz = p.p[2];
+        p.p[0] += p.v[0] * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt;
+        this._collide(p, sx, sy, sz, dt);
         if (p.v[1] < 0 && p.p[1] < p.g0 + p.s * 0.25) { p.p[1] = p.g0 + p.s * 0.25; p.v[0] = p.v[1] = p.v[2] = 0; p.life = Math.min(p.life, p.t + 0.08); p.rest = true; }
         continue;
       }
@@ -121,8 +124,8 @@ export class FX {
       const ox = p.p[0], oy = p.p[1], oz = p.p[2];
       p.p[0] += p.v[0] * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt;
       if (p.rv) p.rot += p.rv * dt;
-      // solid bits (clods, chips, shards, torn tufts, leaves) are stopped by cars, walls and trunks instead of flying through them
-      if (((p.m === 3 || p.m === 5) && p.solid || p.m === 4 && !p.landed) && (p.p[1] > 0.06 || p.cf === undefined)) this._collide(p, ox, oy, oz, dt);
+      // solid bits (clods, chips, shards, grains and lumps of soil, torn tufts, leaves) are stopped by cars, walls and trunks instead of flying through them
+      if (p.m === 3 && p.solid || p.m === 5 || p.m === 4 && !p.landed) this._collide(p, ox, oy, oz, dt);
       if (p.m === 5) { this._soil(p, dt, TT); continue; }
       if (p.m === 4) {
         if (p.landed) { p.v[0] = p.v[1] = p.v[2] = 0; p.rv = 0; continue; }
@@ -148,7 +151,8 @@ export class FX {
   // ---- particle collision: car bodies (their box shapes) and the static spatial hash of the physics world (walls, trunks, fences, furniture)
   _collide(p, ox, oy, oz, dt) {
     const first = p.cf === undefined; p.cf = 1;
-    const rad = p.m === 4 ? p.s * 0.25 : p.s * 0.5;
+    const soil = p.m === 5 || p.m === 7;          // thrown soil only meets cars (cheap), and a little generously: the drawn body is wider than its boxes
+    const rad = p.m === 4 ? p.s * 0.25 : soil ? p.s * 0.5 + 0.035 : p.s * 0.5;
     const x = p.p[0], y = p.p[1], z = p.p[2];
     const mnx = Math.min(x, ox) - rad - 0.02, mxx = Math.max(x, ox) + rad + 0.02, mny = Math.min(y, oy) - rad - 0.02, mxy = Math.max(y, oy) + rad + 0.02, mnz = Math.min(z, oz) - rad - 0.02, mxz = Math.max(z, oz) + rad + 0.02;
     const cars = this.cars;
@@ -158,7 +162,7 @@ export class FX {
       if (this._body(p, b, ox, oy, oz, rad, first, true)) return;
     }
     const W = this.world;
-    if (W && W.sgrid && !W.staticDirty) {
+    if (W && W.sgrid && !W.staticDirty && !(p.m === 7 || p.m === 5 && p.k === 0)) {
       const cs = W.cell, g = W.sgrid;
       const c0x = Math.floor(mnx / cs), c1x = Math.floor(mxx / cs), c0z = Math.floor(mnz / cs), c1z = Math.floor(mxz / cs);
       for (let cx = c0x; cx <= c1x; cx++) for (let cz = c0z; cz <= c1z; cz++) {
@@ -200,6 +204,7 @@ export class FX {
       if (!hit || tmax < 0) continue;
       let nx, ny, nz;
       if (tmin < 0) {                                      // the previous position was already inside: spawned there (ignore this body until clear) or pushed in by a moving body
+        if (p.m === 5 || p.m === 7) { p.life = p.t + 1e-4; return true; }     // soil born inside the body, or driven into by it: gone - never out through the other side
         if (first) { p.ign = b.id; return false; }
         // push out through the nearest face from the new position
         const px = q[0] - c[0], py = q[1] - c[1], pz = q[2] - c[2];
@@ -216,6 +221,14 @@ export class FX {
       // velocity of the surface at the contact (a moving, spinning car drags and throws what hits it)
       let bx = 0, by = 0, bz = 0;
       if (!b.fixed) { const rr0 = q[0] - b.pos[0], rr1 = q[1] - b.pos[1], rr2 = q[2] - b.pos[2]; bx = b.v[0] + b.w[1] * rr2 - b.w[2] * rr1; by = b.v[1] + b.w[2] * rr0 - b.w[0] * rr2; bz = b.v[2] + b.w[0] * rr1 - b.w[1] * rr0; }
+      if (p.m === 5 || p.m === 7) {
+        if (ny < -0.6) {                                   // clips the underbody from below: knocked flat and down, carries on under the car
+          p.v[0] *= 0.85; p.v[2] *= 0.85; p.v[1] = Math.min(by, -0.4);
+        } else {                                           // soil on bodywork: splats, loses its own speed and is gone in a blink (the car's dirt film shows what stuck)
+          p.v[0] = bx; p.v[1] = Math.min(0, by); p.v[2] = bz; p.rv = 0; p.life = Math.min(p.life, p.t + 0.07);
+        }
+        return true;
+      }
       const v = p.v, rvx = v[0] - bx, rvy = v[1] - by, rvz = v[2] - bz;
       const vn = rvx * nx + rvy * ny + rvz * nz;
       if (vn < 0) {
@@ -247,7 +260,7 @@ export class FX {
       else if (p.m === 1) { size = p.s * (1 - u * 0.7); a = p.a * (1 - u); }
       else if (p.m === 2) { size = p.s; a = 1 - u * u; }
       else if (p.m === 6) { size = p.s; a = p.a * Math.min(1, p.t / 0.16) * (u < 0.3 ? 1 : Math.pow(Math.max(0, 1 - u) / 0.7, 1.4)); }
-      else if (p.m === 7) { size = p.s * (1 + 1.4 * u); a = u < 0.6 ? 1 : (1 - u) / 0.4; }
+      else if (p.m === 7) { size = p.s * (1 + 0.2 * u); a = u < 0.6 ? 1 : (1 - u) / 0.4; }
       else { size = p.s; a = u > 0.85 ? (1 - u) / 0.15 : 1; }
       const dx = p.p[0] - eye[0], dy = p.p[1] - eye[1], dz = p.p[2] - eye[2];
       if (p.m === 6) { a *= clamp((Math.hypot(dx, dy, dz) - size * 0.8 - 1.2) / 4.5, 0, 1); if (a < 0.012) continue; }      // dust thins out right at the camera, so the view is never walled off

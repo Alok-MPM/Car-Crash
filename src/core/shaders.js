@@ -343,6 +343,7 @@ void main(){
   vec3 viewDir = -Vv;
   vec3 albedo = uBase * vCol;
   float metal = uMetal, rough = uRough, coat = uCoat;
+  float envK = 1.;   // how much sky the surface mirrors (dry ground: hardly any, or far patches look like water)
   vec3 emis = uEmis;
   float alpha = 1.;
   float ao = 1.;
@@ -492,6 +493,7 @@ void main(){
     albedo = gbase * v * mix(vec3(1.), vec3(1.10,1.0,0.78), smoothstep(.35,.7,n0) * (1. - 0.85 * gkn));
     if (fl > 0.5 && fl < 1.5) albedo *= vec3(0.84, 0.76, 0.82) * mix(0.68, 1., smoothstep(1., 30., dist));   // real turf is darker and more olive than candy green, and darkest close up where blades shade the ground between them
     rough = 0.97; metal = 0.; coat = 0.;
+    envK = mix(0.1, 1., smoothstep(0.2, 0.6, moist));
     if (tg) {
       // ---- region soil (EdgeSoil profiles): dry cracked loam, alluvial loam, ploughed furrows, wet soil
       float dry = 1. - smoothstep(0.1, 0.38, moist), wetT = smoothstep(0.42, 0.85, moist);
@@ -605,15 +607,15 @@ void main(){
           vec2 lsl; float lh = soilH(gp, pwg, lsl);
           float nrs = 1. - smoothstep(10., 60., ddt);                                               // lumps and grit fade with distance (they average out, no shimmer)
           float fresh = smoothstep(0.004, 0.025, mnd);                                               // spoil thrown out of the pit: loose, dark, damp lumps
-          float wet = clamp(smoothstep(0.03, 0.2, dep) * 0.75 + fresh * 0.55 + smoothstep(0.1, 0.35, dep) * 0.2, 0., 1.) * mix(0.35, 1., smoothstep(0.12, 0.7, moist));
+          float wet = clamp(smoothstep(0.03, 0.2, dep) * 0.75 + fresh * 0.55 + smoothstep(0.1, 0.35, dep) * 0.2, 0., 1.) * smoothstep(0.1, 0.45, moist);
           sc *= mix(0.62, 1.38, lh);                                                                 // crevices dark, lump tops light
           sc = mix(sc, sc * vec3(1.3, 1.22, 1.1), smoothstep(0.55, 0.9, lh) * (1. - wet) * 0.5);     // dried crumb tops
-          sc = mix(sc, vec3(0.058, 0.038, 0.026) * (0.65 + 0.7 * lh), fresh * 0.65);
+          sc = mix(sc, mix(sc * 0.86, vec3(0.058, 0.038, 0.026) * (0.65 + 0.7 * lh), wm), fresh * 0.65);
           sc *= 1. - 0.38 * wet;                                                                     // damp soil is darker
           float pshade; float pc = pebbles(gp, pwg, pshade) * nrs * (1. - smoothstep(0.1, 0.3, mnd));
           sc = mix(sc, mix(vec3(0.085, 0.075, 0.065), vec3(0.34, 0.29, 0.22), pshade), pc);
           N = normalize(N + vec3(-lsl.x, 0., -lsl.y) * (1.9 * nrs) * sMixE);
-          sc *= 1. - 0.35 * 4. * sMixE * (1. - sMixE);                                               // torn sod edge: dark wet roots where the turf ends
+          sc *= 1. - 0.35 * mix(0.25, 1., wm) * 4. * sMixE * (1. - sMixE);                                               // torn sod edge: dark wet roots where the turf ends
           sMix = sMixE;
           albedo = mix(albedo, sc, sMix);
           albedo *= 1. - (0.2 * comp * (1. - sMix) + 0.16 * comp * sMix) * mix(0.3, 1., wm);         // pressed grass / pressed soil is a little darker, but only a wet soil goes dark (a dry soil's print stays pale: no wet-mud look)
@@ -651,9 +653,9 @@ void main(){
         }
       }
       else if (fl < 2.5) {
-        float damp = smoothstep(.5, .75, vn2(gp * 0.16 + 4.));
+        float damp = smoothstep(.5, .75, vn2(gp * 0.16 + 4.)) * smoothstep(0.2, 0.5, moist);
         albedo *= (0.82 + 0.36 * h0) * mix(1., 0.72, damp * rl);
-        rough = mix(0.9, 0.68, damp);
+        rough = mix(max(rough, mix(0.95, 0.5, smoothstep(0.2, 0.6, moist))), 0.68, damp);
       } else { albedo *= 1. - 0.3 * smoothstep(.45, .5, max(abs(fract(gp * 0.8).x - .5), abs(fract(gp * 0.8).y - .5))) * rl; }
     }
   } else if (uKind == 9) {
@@ -832,7 +834,7 @@ void main(){
   // horizon occlusion for downward-facing reflections on ground-hugging surfaces
   float so = clamp(0.35 + 0.65 * smoothstep(-0.25, 0.25, N.y + 0.5), 0., 1.);
   if (uKind == 4) so = 1.;
-  col += env * envF * so * (uKind == 4 ? 0.35 : 1.0);
+  col += env * envF * so * envK * (uKind == 4 ? 0.35 : 1.0);
 
   if (uKind == 1 && coat > 0.0) {
     float cf = 0.04 + 0.96 * pow(1.-NdV, 5.);
@@ -1040,7 +1042,7 @@ void main(){
     } else {
       vec4 t = texture(uPuff, (vUv + vec2(floor(vSeed.x), 1.)) * vec2(0.25, 0.5));
       a = smoothstep(0.08, 0.42, t.r) * vCol.a; if (a < 0.02) discard;
-      c *= uSunCol * (0.2 + 1.0 * t.g) + sky * 0.4;
+      c *= uSunCol * max(uSunDir.y, 0.) * 0.955 * (0.55 + 0.9 * t.g) + sky * 0.95;
     }
     float fg = 1. - exp(-vDist * uFogD);
     outCol = vec4(finish(mix(c, uFogCol, clamp(fg, 0., 1.))) * a, a);
@@ -1051,9 +1053,8 @@ void main(){
     a = step(r, min(edge, 0.99)) * vCol.a;
     float f1 = vn2(p * 2.4 + vSeed.x * 5.3), f2 = vn2(p * 5.5 + vSeed.x * 9.1);
     vec3 nl = normalize(vec3(p + (vec2(f1, f2) - 0.5) * 1.1, 0.65));
-    float lit = 0.38 + 0.72 * max(dot(nl, uSunDir), 0.);
-    c = c * lit * (0.82 + 0.36 * f2) * (uSkyI * 0.55 + uSunCol.r * 0.55);
-    c = pow(c / (1. + c * 0.25), vec3(1./2.2));
+    c *= uSunCol * max(uSunDir.y, 0.) * 0.955 * (0.5 + 0.8 * max(dot(nl, uSunDir), 0.)) + mix(uSkyHor, uSkyTop, 0.5) * uSkyI * 0.95;
+    c = finish(c * (0.88 + 0.24 * f2));
     outCol = vec4(c * a, a);
   } else {
     // falling leaf: a pointed oval that tumbles (one axis squashes and flips with time), midrib darker, lit like the chips

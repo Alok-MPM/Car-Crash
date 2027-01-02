@@ -107,7 +107,7 @@ const ZERO = { grip: 0.8, drag: 0.07, stick: 0, maxCarSinkM: 0.01, maxFootSinkM:
 
 class AlokSoil {
   constructor() {
-    this.name = 'Alok soil physics'; this.version = 'pkg29'; this.ext = 0.6;
+    this.name = 'Alok soil physics'; this.version = 'pkg30'; this.ext = 0.6;
     this.host = null; this.r = null; this.gl = null; this.world = null; this.fx = null; this.T = null; this.win = null; this.legacy = null; this.isHard = () => false;
     this.set = null; this.P = []; this.defId = 0;
     this.data = new Uint8Array(N * N * 4);
@@ -477,9 +477,9 @@ class AlokSoil {
     const count = (rate) => { const n = rate * k; return (n | 0) + (Math.random() < n % 1 ? 1 : 0); };
     const ux = pxv / (vs || 1), uz = pzv / (vs || 1), se = Math.min(vs, 28), depth = this.stateAt(x, z)[0];
     const at = () => { const side = (Math.random() - 0.5) * hw * 1.9, back = Math.random() * 0.24; return [x + ux * back - uz * side, gy + 0.05, z + uz * back + ux * side]; };
-    const fling = (lo, hi, el0, el1) => { const sp = se * (lo + (hi - lo) * Math.random()), up = el0 + (el1 - el0) * Math.random(), side = (Math.random() - 0.5) * sp * 0.45; return [ux * sp - uz * side, Math.min(6, sp * up) + 0.35, uz * sp + ux * side]; };
-    const tint = (q) => { const c = this._layerCol(sf.id, depth + Math.random() * 0.03, Math.random()), d = q * (1 - 0.45 * wet); return [c[0] * d, c[1] * d, c[2] * d]; };
-    const mean = (this.set && this.set.mean ? this.set.mean(sf.id) : null) || DEFCOL;
+    const fling = (lo, hi, el0, el1) => { const sp = Math.min(8.5, se * (lo + (hi - lo) * Math.random())), up = el0 + (el1 - el0) * Math.random(), side = (Math.random() - 0.5) * sp * 0.4; return [ux * sp - uz * side, Math.min(2.9, sp * up * 0.8) + 0.25, uz * sp + ux * side]; };   // soil is heavy: a low, short arc, never a fountain
+    const mean = this._groundCol(x, z, sf.id), under = this._layerCol(sf.id, depth, 0.5), deep = clamp((depth - 0.04) / 0.2, 0, 0.4);   // surface soil has the ground's own colour; only a deep pit brings up the layer below
+    const tint = (q) => { const d = (0.7 + 0.3 * q) * (1 - 0.2 * wet); return [lerp(mean[0], under[0], deep) * d, lerp(mean[1], under[1], deep) * d, lerp(mean[2], under[2], deep) * d]; };
     const amount = T.dust * (0.55 + 0.45 * sf.dust) * dry * Math.sqrt(dry);
     this._dirty(body, mean, dry, wet, T, spd, power, dt);
     if (amount > 0.02 && fxs.billow) {
@@ -501,16 +501,31 @@ class AlokSoil {
       }
     }
     if (fxs.ps.length < 1400 && fxs.spray) {
-      for (let n = count(power * (T.grain * (rear ? 32 : 22) * (T.fall ? 1.6 : 1) + 5) * (1 - 0.85 * wet)); n > 0; n--) fxs.spray(at(), fling(0.2, 0.68, 0.2, 1.05), (0.08 + Math.random() * 0.11) * (T.fall ? 1.8 : 1), tint(T.fall ? 0.62 + Math.random() * 0.45 : 0.75 + Math.random() * 0.5), 0.3 + Math.random() * 0.45, gy, Math.random() < 0.5 ? 0 : 1);
-      if (T.fall) for (let n = count(cruise * (rear ? 9 : 4) * (1 - wet)); n > 0; n--) fxs.spray(at(), [body.v[0] * 0.22 + (Math.random() - 0.5) * 1.6, 0.7 + Math.random() * 1.5, body.v[2] * 0.22 + (Math.random() - 0.5) * 1.6], 0.07 + Math.random() * 0.09, tint(1), 0.3 + Math.random() * 0.3, gy, Math.random() < 0.5 ? 0 : 1);
-      for (let n = count(power * (T.lump * 20 + T.stone * 7) * (1 - wet) + wet * (power * 34 + roll * 7)); n > 0; n--) fxs.spray(at(), fling(0.14, 0.52, 0.25, 1.1), 0.09 + Math.random() * 0.12, tint(wet > 0.3 ? 0.55 : 0.85), 0.4 + Math.random() * 0.5, gy, Math.random() < 0.5 ? 2 : 3);
+      for (let n = count(power * (T.grain * (rear ? 32 : 22) * (T.fall ? 2.2 : 0.4) + 2) * (1 - 0.85 * wet)); n > 0; n--) fxs.spray(at(), fling(0.2, 0.68, 0.2, 1.05), (0.032 + Math.random() * 0.032) * (T.fall ? 1.7 : 1), tint(T.fall ? 0.62 + Math.random() * 0.45 : 0.75 + Math.random() * 0.5), 0.3 + Math.random() * 0.45, gy, Math.random() < 0.5 ? 0 : 1);
+      if (T.fall) for (let n = count(cruise * (rear ? 9 : 4) * (1 - wet)); n > 0; n--) fxs.spray(at(), [body.v[0] * 0.22 + (Math.random() - 0.5) * 1.6, 0.7 + Math.random() * 1.5, body.v[2] * 0.22 + (Math.random() - 0.5) * 1.6], 0.045 + Math.random() * 0.045, tint(1), 0.3 + Math.random() * 0.3, gy, Math.random() < 0.5 ? 0 : 1);
+      for (let n = count(power * (T.lump * 1.4 + T.stone * 0.7) * (1 - wet) + wet * (power * 8 + roll * 1.2)); n > 0; n--) fxs.spray(at(), fling(0.14, 0.52, 0.25, 1.1), 0.028 + Math.random() * 0.03, tint(wet > 0.3 ? 0.55 : 0.85), 0.4 + Math.random() * 0.5, gy, Math.random() < 0.5 ? 2 : 3);
     }
     if (fxs.ps.length < 1500 && fxs.soilBit) {
-      for (let n = fxs.ps.length < 1100 ? count(T.grain * (1 - 0.7 * wet) * 110 * power) : 0; n > 0; n--) fxs.soilBit(0, at(), fling(0.22, 0.78, 0.18, 1.05), tint(0.62 + Math.random() * 0.55), T.gs * (1 + Math.random() * 1.2), gy);
-      for (let n = count((T.lump * (1 - wet) + 1.2 * sf.spray * wet) * (30 * power + 2.5 * wet * roll)); n > 0; n--) { const u = Math.random(); fxs.soilBit(1, at(), fling(0.15, 0.55, 0.22, 1.1), tint(0.85), T.ls * (0.55 + 1.2 * u * u), gy, T.brittle * (1 - wet), wet > 0.3); }
-      for (let n = count(T.stone * (17 * power + 1.2 * roll)); n > 0; n--) { const u = Math.random(), g = 0.75 + Math.random() * 0.5, c = T.sc || tint(1), m = T.sc ? 0 : 0.5; fxs.soilBit(2, at(), fling(0.15, 0.6, 0.12, 0.75), [lerp(c[0], 0.2, m) * g, lerp(c[1], 0.185, m) * g, lerp(c[2], 0.165, m) * g], T.ss * (0.6 + 1.1 * u * u), gy); }
-      if (T.litter) for (let n = count(T.litter * (11 * power + 1.5 * roll)); n > 0; n--) { const g = 0.7 + Math.random() * 0.8; fxs.leaf(at(), fling(0.08, 0.3, 0.3, 1.2), [0.12 * g, 0.066 * g, 0.022 * g]); }
+      for (let n = fxs.ps.length < 1100 ? count(T.grain * (1 - 0.7 * wet) * 42 * power) : 0; n > 0; n--) fxs.soilBit(0, at(), fling(0.22, 0.78, 0.18, 1.05), tint(0.62 + Math.random() * 0.55), T.gs * (1 + Math.random() * 1.2), gy);
+      for (let n = count((T.lump * (1 - wet) * 0.13 + 0.36 * sf.spray * wet) * (30 * power + 2.5 * wet * roll)); n > 0; n--) { const u = Math.random(); fxs.soilBit(1, at(), fling(0.15, 0.55, 0.22, 1.1), tint(0.85), T.ls * (0.34 + 0.4 * u * u), gy, T.brittle * (1 - wet), wet > 0.3); }
+      for (let n = count(T.stone * (3.5 * power + 0.35 * roll)); n > 0; n--) { const u = Math.random(), g = 0.75 + Math.random() * 0.5, c = T.sc || tint(1), m = T.sc ? 0 : 0.5; fxs.soilBit(2, at(), fling(0.15, 0.6, 0.12, 0.75), [lerp(c[0], 0.2, m) * g, lerp(c[1], 0.185, m) * g, lerp(c[2], 0.165, m) * g], T.ss * (0.42 + 0.45 * u * u), gy); }
+      if (T.litter) for (let n = count(T.litter * (6 * power + 0.8 * roll)); n > 0; n--) { const g = 0.7 + Math.random() * 0.8; fxs.leaf(at(), fling(0.08, 0.3, 0.3, 1.2), [0.12 * g, 0.066 * g, 0.022 * g]); }
     }
+  }
+  // the colour the ground is really DRAWN with at (x, z): thrown soil, dust and the dirt on the car all use it, so nothing comes out darker than what it came from
+  _groundCol(x, z, id) {
+    if (this.win && this.win.at(x, z, this._ph) && this._ph.r !== undefined) return [this._ph.r, this._ph.g, this._ph.b];
+    return (this.set && this.set.mean ? this.set.mean(id) : null) || DEFCOL;
+  }
+  // the car's BODY (not a tyre) lands on or scrapes the soil: a real hollow and soil-coloured dust. (No road marks on soil.)
+  impact(x, y, z, r, depth) {
+    if (!this.soft(x, z)) return;
+    this.dent(x, z, r, depth);
+    const fxs = this.fx; if (!fxs || !fxs.ps || depth < 0.04) return;
+    const sf = this.surface(x, z, 3500, false, false, {}), dry = 1 - smoothstep(0.10, 0.40, sf.m), col = this._groundCol(x, z, sf.id);
+    const gy = (this.T ? this.T.h(x, z) : 0);
+    if (dry > 0.2 && fxs.billow) for (let i = 0; i < 7; i++) fxs.billow([x + (Math.random() - 0.5) * r, gy + 0.2, z + (Math.random() - 0.5) * r], [(Math.random() - 0.5) * 3, 0.5 + Math.random() * 1.4, (Math.random() - 0.5) * 3], 0.25, 0.8 + Math.random() * 0.8, [col[0] * 1.25, col[1] * 1.25, col[2] * 1.25], 0.22 * dry, 1.6 + Math.random(), 0.05, gy);
+    if (fxs.soilBit) for (let i = 0; i < 14; i++) fxs.soilBit(0, [x, gy + 0.06, z], [(Math.random() - 0.5) * 5, 1 + Math.random() * 3, (Math.random() - 0.5) * 5], [col[0], col[1], col[2]], 0.014 + Math.random() * 0.016, gy);
   }
   // the car gathers the soil it drives in: a film of dry dust, or splashes of mud when the ground is wet (kept on the car body; a repaired / new car is clean)
   _dirty(body, col, dry, wet, T, spd, power, dt) {

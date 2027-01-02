@@ -72,6 +72,7 @@ export class Ground {
   apply(w, x, z) { const m = this.mod; if (m && m.apply) m.apply(w, x, z); }
   wheel(w, body, dt, isPlayer) { const m = this.mod; if (m && m.wheel) m.wheel(w, body, dt, isPlayer); }
   dent(x, z, r, depth) { const m = this.mod; if (m && m.dent) m.dent(x, z, r, depth); }
+  impact(x, y, z, r, depth) { const m = this.mod; if (m && m.impact) m.impact(x, y, z, r, depth); else this.dent(x, z, r, depth); }   // the car's body hits or scrapes soft ground
   stateAt(x, z) { const m = this.mod; return m && m.stateAt ? m.stateAt(x, z) : [0, 0]; }
   // ---- the frame of the world moved / was reset / the old city came or went
   rebase(sx, sz) { if (this.mod && this.mod.rebase) this.mod.rebase(sx, sz); }

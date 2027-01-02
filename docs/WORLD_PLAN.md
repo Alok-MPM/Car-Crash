@@ -108,3 +108,10 @@ Alok's 2026-12-17 / 12-19 notes: his soil (with depth and layers), 35 trees, gra
 - **Dust, spray, mud** (`modules/soil.js` `THROW`, `core/fx.js`): per soil; dust only when dry, mud in proportion to moisture; the car picks up dust / mud (`body.dirt`), Repair gives a clean car. Asphalt keeps rubber smoke.
 - Fixed: black skid ribbon drawn across the sky after a jump.
 
+
+## 15. Alok's tablet test of 2027-01-01 (pkg30)
+- **Standing curtain walls on the mountains**: fixed in `design.js` `_valley`. Near streams were looked up only within about 750 m, so a deep gorge stopped mattering all at once and the ground jumped hundreds of metres. Each stream now fades into the far field (the lowest ceiling of all streams), and ridges stand at most 120 m above it. Measured with a test gorge at 26.5728N 85.8430E: worst rise across 60 m went from 443 m to 147 m (the same as the mountain without a river).
+- **Thrown soil**: fewer and smaller lumps, low short arcs, no swelling in flight, ground colour and ground lighting. Soil never passes through a car (`core/fx.js`): it splats on bodywork, or is knocked down under the floor and carries on. Dust is unchanged.
+- **Dry ground is matte**: damp patches, dark ruts and reflections need moisture.
+- **No black marks on soil**: body hits on soil dent it and raise its dust; road gouges and craters are for hard ground only.
+- Known limit: at very high speed far ground can look rough for a moment while chunks are built; steep faces still stretch the textures a little.

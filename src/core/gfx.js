@@ -779,7 +779,7 @@ export class Renderer {
         } else if (mode === 7 && p.vel) {
           // a spray of soil, stretched along the way it flies (on screen)
           const u1 = p.vel[0] * rx[0] + p.vel[1] * rx[1] + p.vel[2] * rx[2], u2 = p.vel[0] * ry[0] + p.vel[1] * ry[1] + p.vel[2] * ry[2];
-          const ul = Math.hypot(u1, u2), c = ul > 0.2 ? u1 / ul : 1, sn = ul > 0.2 ? u2 / ul : 0, len = s * (1 + Math.min(1.3, ul * 0.13));
+          const ul = Math.hypot(u1, u2), c = ul > 0.2 ? u1 / ul : 1, sn = ul > 0.2 ? u2 / ul : 0, len = s * (1 + Math.min(0.7, ul * 0.08));
           ax = (rx[0] * c + ry[0] * sn) * len; ay = (rx[1] * c + ry[1] * sn) * len; az = (rx[2] * c + ry[2] * sn) * len;
           bx = (-rx[0] * sn + ry[0] * c) * s; by = (-rx[1] * sn + ry[1] * c) * s; bz = (-rx[2] * sn + ry[2] * c) * s;
         } else {

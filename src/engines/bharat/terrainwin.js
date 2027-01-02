@@ -212,6 +212,7 @@ export class TerrainWindow {
     const ci = Math.floor(x / WC), cj = Math.floor(z / WC), wi = ((ci % WN) + WN) % WN, wj = ((cj % WN) + WN) % WN, o = wj * WN + wi;
     if (ci < this.ci || ci >= this.ci + WN || cj < this.cj || cj >= this.cj + WN) return false;
     const code = this.G[o * 4 + 3], k = Math.floor(code / 50), q = o * 4;
+    { const cr = this.G[q] / 255, cg = this.G[q + 1] / 255, cb = this.G[q + 2] / 255; out.r = cr * cr; out.g = cg * cg; out.b = cb * cb; }   // the ground colour drawn here (linear): what a tyre throws up has this colour
     out.s1 = this.I[q]; out.s2 = this.I[q + 1]; out.sb = this.I[q + 2] / 255; out.stone = this.I[q + 3] / 255;      // Gemini soil under this point: ids (0 = none), share of the second, loose stones
     if (code >= 253) { out.cover = -1; out.moist = 0.4; out.hard = code === 255 ? 2 : code === 253 ? 3 : 1; return true; }
     out.hard = 0; out.cover = k * 0.25; out.moist = (code - k * 50) / 49; return true;

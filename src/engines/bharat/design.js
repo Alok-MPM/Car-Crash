@@ -24,6 +24,7 @@ const CELL = 30;                              // px per belt cell (about 1 km)
 const VC = 16;                                // px per far-field valley cell (about 550 m)
 const GCN = 45, RN = 22, RN2 = RN * RN;       // near field: segment index cells (px), how far (px, about 750 m) the exact streams are looked up
 const R1 = 250, R2 = RN * MPP;                // metres: the exact streams rule inside R1, the far raster takes over by R2
+const FADE = 0.55 * R2, RIDGE = 120;          // metres: an exact stream fades into the far field from FADE to R2; ridges may stand RIDGE above the far field
 const BASE = 60;                              // metres above sea level of the designed plain (the belt adds to it)
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -358,6 +359,21 @@ export class Design {
     const N = this.net, nx = this.nx;
     const m = 0.6 + 0.8 * qs;                                                                        // the wall is steeper on a ridge, softer in a gully: the walls keep the mountain's relief
     let cm = 1e9, dn = 1e9, lift = 0;
+    // the far field first: the lowest ceiling of ALL streams (550 m raster). Exact near streams are only looked up within R2, so without this a deep gorge stopped mattering all at
+    // once at that distance and the ground jumped up hundreds of metres there: a standing wall (Alok's photo, 2027-01-01)
+    let far = 1e9;
+    {
+      const cx = (x - this.x0) / VC - 0.5, cy = (y - this.y0) / VC - 0.5;
+      if (cx >= 0 && cy >= 0 && cx < N.vx - 1 && cy < N.vy - 1) {
+        const i = cx | 0, j = cy | 0, u = cx - i, v = cy - j, o = j * N.vx + i, a = N.cap[o], b = N.cap[o + 1], c2 = N.cap[o + N.vx], d2 = N.cap[o + N.vx + 1];
+        if (a < 5e5 && b < 5e5 && c2 < 5e5 && d2 < 5e5) {
+          const far0 = a * (1 - u) * (1 - v) + b * u * (1 - v) + c2 * (1 - u) * v + d2 * u * v;
+          const dmf = N.dm[o] * (1 - u) * (1 - v) + N.dm[o + 1] * u * (1 - v) + N.dm[o + N.vx] * (1 - u) * v + N.dm[o + N.vx + 1] * u * v;
+          far = far0 + VALLEY_SLOPE * (dmf > 60 ? dmf - 60 : 0) * (m - 1);
+        }
+      }
+    }
+    const top = far + RIDGE;                                                                          // no ground stands higher than this over the far field
     const gx = ((x - this.x0) / GCN) | 0, gy = ((y - this.y0) / GCN) | 0;
     if (gx >= 0 && gy >= 0 && gx < N.gnx && gy < N.gny) {
       const c = gy * N.gnx + gx, ax = N.ax, ay = N.ay, bx = N.bx, by = N.by, il = N.il;
@@ -367,24 +383,15 @@ export class Design {
         const ex = x - px - t * dx, ey = y - py - t * dy, d2 = ex * ex + ey * ey;
         if (d2 > RN2) continue;
         const d = Math.sqrt(d2) * MPP, w = N.wa[i] + (N.wb[i] - N.wa[i]) * t, cap = N.fa[i] + (N.fb[i] - N.fa[i]) * t + N.sl[i] * m * (d > w ? d - w : 0);
-        if (cap < cm) cm = cap; if (d < dn) dn = d;
+        const e = d > FADE && cap < top ? cap + (top - cap) * sstep(FADE, R2, d) : cap;          // a stream's say fades out before it is dropped from the look-up, never all at once
+        if (e < cm) cm = e; if (d < dn) dn = d;
         const fl = cap - N.sl[i] * m * (d > w ? d - w : 0);                                       // the bed here
         if (fl > D && d < w * 2.5) { const lf = (fl - D) * (1 - sstep(w, w * 2.5, d)); if (lf > lift) lift = lf; }   // a hollow on the bed's way down is filled up to the bed (water never climbs)
       }
     }
     let cap = cm;
-    if (dn > R1) {
-      const cx = (x - this.x0) / VC - 0.5, cy = (y - this.y0) / VC - 0.5;
-      if (cx >= 0 && cy >= 0 && cx < N.vx - 1 && cy < N.vy - 1) {
-        const i = cx | 0, j = cy | 0, u = cx - i, v = cy - j, o = j * N.vx + i, a = N.cap[o], b = N.cap[o + 1], c2 = N.cap[o + N.vx], d2 = N.cap[o + N.vx + 1];
-        if (a < 5e5 && b < 5e5 && c2 < 5e5 && d2 < 5e5) {
-          const far0 = a * (1 - u) * (1 - v) + b * u * (1 - v) + c2 * (1 - u) * v + d2 * u * v;
-          const dmf = N.dm[o] * (1 - u) * (1 - v) + N.dm[o + 1] * u * (1 - v) + N.dm[o + N.vx] * (1 - u) * v + N.dm[o + N.vx + 1] * u * v;
-          const far = far0 + VALLEY_SLOPE * (dmf > 60 ? dmf - 60 : 0) * (m - 1);
-          cap = cm > 1e8 || dn >= R2 ? far : cm + (far - cm) * sstep(R1, R2, dn);
-        }
-      }
-    }
+    if (dn > R1 && far < 1e8) cap = cm > 1e8 || dn >= R2 ? far : cm + (far - cm) * sstep(R1, R2, dn);
+    if (cap > top) cap = top;
     const res = cap < D ? cap : D;
     return lift > 0 && D + lift > res ? D + lift : res;
   }
